@@ -1,0 +1,5 @@
+-- CreateEnum
+CREATE TYPE "UserState" AS ENUM ('NEW_USER', 'ROLE_CHOSEN', 'ONBOARDING_COMPLETED');
+
+-- AlterTable
+ALTER TABLE "User" ADD COLUMN     "state" "UserState" NOT NULL DEFAULT 'NEW_USER';

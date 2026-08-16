@@ -1,0 +1,39 @@
+import express, { type Request, type Response } from 'express';
+import cors from 'cors';
+
+import authRoute from './Routes/authRoute';
+
+const app = express();
+const PORT = process.env.PORT || 5000;
+
+const allowedOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+app.use(
+  cors({
+    origin: (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+
+      callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+app.use(cors());
+app.use(express.json());
+
+// Connect auth routes
+app.use('/auth', authRoute);
+
+app.get('/', (req: Request, res: Response) => {
+    res.json({ message: 'TypeScript backend server is running successfully!' });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server is operating live on: http://localhost:${PORT}`);
+});
