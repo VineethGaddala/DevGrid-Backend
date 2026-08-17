@@ -68,6 +68,7 @@ model StudentProfile {
   graduationYear  Int?
 
   bio             String?
+  careerPath      String?
 
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt

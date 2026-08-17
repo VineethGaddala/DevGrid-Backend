@@ -13,7 +13,6 @@ import {
 } from '../utils/tokenUtils';
 
 const connectionString = process.env.DATABASE_URL;
-console.log(connectionString)
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({
@@ -109,9 +108,7 @@ export const login = async (req: Request, res: Response) => {
 
 export const refreshToken = async (req: Request, res: Response) => {
   const token = req.cookies.jid;
-  if (!token) {
-    return res.status(401).json({ accessToken: '' });
-  }
+  if (!token) return res.status(401).json({ accessToken: '' });
 
   let payload: JwtPayload;
   try {
@@ -128,25 +125,22 @@ export const refreshToken = async (req: Request, res: Response) => {
     return res.status(401).json({ accessToken: '' });
   }
 
-  const user = await prisma.user.findUnique({ where: { id: payload.sub } });
-  if (!user) {
-    return res.status(401).json({ accessToken: '' });
-  }
+  const user = await prisma.user.findUnique({
+    where: { id: payload.sub },
+    include: { studentProfile: true }, // Ensure studentProfile is fetched
+  });
 
-  // Find the specific refresh token from DB
+  if (!user) return res.status(401).json({ accessToken: '' });
+
   const userRefreshTokens = await prisma.refreshToken.findMany({
     where: { userId: user.id, revoked: false },
   });
 
-  // Compare the provided refresh token with the hashed tokens in the database
   const dbToken = userRefreshTokens.find(rt => bcrypt.compareSync(token, rt.hashedToken)); // Using bcrypt.compareSync
 
-  if (!dbToken) {
-    return res.status(401).json({ accessToken: '' });
-  }
+  if (!dbToken) return res.status(401).json({ accessToken: '' });
 
   // --- Refresh Token Rotation: Revoke the old token and issue a new one ---
-  // Mark the used refresh token as revoked in the database
   await prisma.refreshToken.update({
     where: { id: dbToken.id },
     data: { revoked: true },

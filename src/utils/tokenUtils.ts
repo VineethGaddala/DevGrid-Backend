@@ -1,6 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { Response } from 'express';
-import { User } from '../generated/prisma/client'; // Adjust path if necessary
+import { User, StudentProfile } from '../generated/prisma/client'; // Adjust path if necessary
+
+// Define a more specific User type that includes the studentProfile relation
+type UserWithProfile = User & {
+  studentProfile?: StudentProfile | null;
+};
 
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecretjwtkey';
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'supersecretjwtrefreshkey';
@@ -8,10 +13,12 @@ const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'supersecretjwtrefr
 const ACCESS_TOKEN_EXPIRATION = '15m'; // Short-lived access token
 const REFRESH_TOKEN_EXPIRATION_DAYS = 7;
 
-interface AccessTokenPayload {
+export interface AccessTokenPayload {
   sub: string;
   role: string;
   sid: string;
+  state: "NEW_USER"| "ROLE_CHOSEN" | "ONBOARDING_COMPLETED";
+  techRole: string | null;
 }
 
 interface RefreshTokenPayload {
@@ -19,8 +26,14 @@ interface RefreshTokenPayload {
   sid: string; 
 }
 
-export const generateAccessToken = (user: User, sessionId: string): string => {
-  const payload: AccessTokenPayload = { sub: user.id, role: user.role, sid: sessionId };
+export const generateAccessToken = (user: UserWithProfile, sessionId: string): string => {
+  const payload: AccessTokenPayload = {
+    sub: user.id,
+    role: user.role,
+    sid: sessionId,
+    state: user.state,
+    techRole: user.studentProfile?.careerPath ?? null,
+  };
   return jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRATION });
 };
 
