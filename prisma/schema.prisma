@@ -89,3 +89,41 @@ model RefreshToken {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+
+//- ADMIN CONTENT MANAGEMENT MODELS -//
+
+model Role {
+  id          String @id @default(uuid())
+  title       String @unique
+  description String
+  techStack   String[] @default([])
+  availability Boolean @default(false)
+  imageUrl    String?
+  paths       Path[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+ 
+model Path {
+  id          String @id @default(uuid())
+  title       String // e.g., "MERN Stack", "Java Spring"
+  description String
+  complexity  String // e.g., "Beginner", "Intermediate"
+  salary      String // e.g., "3L-6L"
+  employers   String[]
+  
+  roleId      String
+  role        Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  technologiesJson Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([roleId, title])
+}
+
+// Removed models: Technology, PathTechnology, Resource
+// Their data is now embedded within Path.technologiesJson

@@ -2,7 +2,7 @@ import "dotenv/config";
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient } from '../../src/generated/prisma/client';
+import { PrismaClient, UserRole } from '../../src/generated/prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
@@ -21,7 +21,9 @@ const prisma = new PrismaClient({
 });
 
 export const signup = async (req: Request, res: Response) => {
-  const { fullName, email, password } = req.body;
+  const { fullName, email, password, adminKey } = req.body;
+  console.log(adminKey);
+  const ADMIN_REGISTRATION_KEY = process.env.ADMIN_REGISTRATION_KEY;
 
   if (!fullName || !email || !password) {
     return res.status(400).json({ message: 'All fields are required.' });
@@ -36,10 +38,22 @@ export const signup = async (req: Request, res: Response) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
+    let role: UserRole = 'STUDENT';
+    // If an adminKey is provided, validate it
+    if (adminKey) {
+      if (ADMIN_REGISTRATION_KEY && adminKey === ADMIN_REGISTRATION_KEY) {
+        role = 'ADMIN';
+      } else {
+        // If the key is provided but incorrect, reject the signup
+        return res.status(403).json({ message: 'Invalid Admin Key.' });
+      }
+    }
+
     const newUser = await prisma.user.create({
       data: {
         email,
         passwordHash,
+        role,
         studentProfile: {
           create: {
             firstName: fullName.split(' ')[0],
@@ -67,7 +81,7 @@ export const signup = async (req: Request, res: Response) => {
 };
 
 export const login = async (req: Request, res: Response) => {
-  const { email, password } = req.body;
+  const { email, password, isAdminLogin } = req.body;
 
   if (!email || !password) {
     return res.status(400).json({ message: 'Email and password are required.' });
@@ -85,6 +99,11 @@ export const login = async (req: Request, res: Response) => {
     const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials.' });
+    }
+
+    // If isAdminLogin is true, ensure the user actually has the ADMIN role
+    if (isAdminLogin && user.role !== 'ADMIN') {
+      return res.status(403).json({ message: 'Unauthorized: Not an administrator.' });
     }
 
     const sessionId = randomBytes(16).toString('hex');
