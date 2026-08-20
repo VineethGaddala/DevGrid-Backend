@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser'
 import authRoute from './Routes/authRoute';
 import roleRouter from './Routes/roleRoute';
 import adminRouter from './Routes/index'
+import userRouter from './Routes/userProgressRoute'
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -35,6 +36,7 @@ app.use(cookieParser());
 app.use('/auth', authRoute);
 app.use('/roles', roleRouter)
 app.use('/admin', adminRouter)
+app.use('/users', userRouter)
 
 app.get('/', (req: Request, res: Response) => {
     res.json({ message: 'TypeScript backend server is running successfully!' });

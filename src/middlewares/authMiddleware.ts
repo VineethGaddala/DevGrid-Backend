@@ -2,14 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import { AccessTokenPayload } from '../utils/tokenUtils';
 
-// Extend the Request type to include a 'user' property
-declare global {
-  namespace Express {
-    interface Request {
-      user?: AccessTokenPayload & JwtPayload;
-    }
-  }
-}
+
 
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecretjwtkey';
 

@@ -44,6 +44,7 @@ model User {
 
   studentProfile StudentProfile?
   refreshTokens  RefreshToken[] // Relation to RefreshToken model
+  userPaths      UserPath[]
 
   @@index([role])
   @@index([isActive])
@@ -105,6 +106,19 @@ model Role {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+interface Resources{
+    title: string;
+    url: string;
+    type: "ARTICLE" | "VIDEO" ;
+}
+
+interface TechnologiesJSON {
+    order: number;
+    name: string;
+    icon: string;
+    resources: Resources[];
+}
  
 model Path {
   id          String @id @default(uuid())
@@ -119,6 +133,8 @@ model Path {
 
   technologiesJson Json
 
+  userPaths   UserPath[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -127,3 +143,43 @@ model Path {
 
 // Removed models: Technology, PathTechnology, Resource
 // Their data is now embedded within Path.technologiesJson
+
+
+//- USER PROGRESS TRACKING MODELS -//
+
+enum ProgressStatus {
+  LOCKED
+  ACTIVE
+  COMPLETED
+}
+
+
+
+model UserPath {
+  id        String   @id @default(uuid())
+  userId    String
+  pathId    String
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  path      Path     @relation(fields: [pathId], references: [id], onDelete: Cascade)
+
+  isActive  Boolean  @default(true) // Is this the user's current path?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  technologies UserTechnologyProgress[] 
+
+  @@unique([userId, pathId]) // A user can only be on a path once
+}
+
+model UserTechnologyProgress {
+  id         String         @id @default(uuid())
+  userPathId String
+  userPath   UserPath       @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+
+  technologyName String         // e.g., "HTML", "React", "Node.js"
+  order      Int            // The order of this technology when the user started the path
+  status     ProgressStatus @default(LOCKED)
+
+  @@unique([userPathId, technologyName])
+}

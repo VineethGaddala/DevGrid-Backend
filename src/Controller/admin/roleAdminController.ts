@@ -1,6 +1,16 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
-import prisma from "../../generated/prisma/internal/prisma";
+import { PrismaClient, Prisma } from '../../generated/prisma/client';
+import { PrismaPg } from "@prisma/adapter-pg";
+
+
+const connectionString = process.env.DATABASE_URL;
+
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({
+    connectionString,
+  }),
+});
 
 // GET /api/admin/roles - Get all roles
 export const getAllRoles = async (req: Request, res: Response) => {

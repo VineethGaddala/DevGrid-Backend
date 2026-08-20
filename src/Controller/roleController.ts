@@ -3,17 +3,10 @@ import { Request, Response } from 'express';
 import { PrismaPg } from "@prisma/adapter-pg";
 import { randomBytes } from 'crypto';
 import { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient, User, UserState } from '../../src/generated/prisma/client';
+import { PrismaClient, UserState, ProgressStatus } from '../../src/generated/prisma/client';
 import { generateAccessToken, generateRefreshToken, sendRefreshToken, AccessTokenPayload } from "../utils/tokenUtils";
 
-// Augment the Express Request type to include the 'user' property
-declare global {
-    namespace Express {
-        interface Request {
-            user?: AccessTokenPayload & JwtPayload;
-        }
-    }
-}
+
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -33,19 +26,51 @@ export const selectRole = async (req: Request, res: Response) => {
 
 
     try {
-        // Use a transaction to ensure both updates succeed or fail together.
-        await prisma.$transaction(async (tx) => {
-            await tx.studentProfile.update({
-              where: { userId: userId },
-              data: { careerPath: roleTitle },
-            });
-            await tx.user.update({
-              where: { id: userId },
-              data: { state: UserState.ROLE_CHOSEN },
-            });
+        const path = await prisma.path.findFirst({
+            where: { title: roleTitle },
         });
 
-        // After the transaction, fetch the fully updated user profile to generate the new token.
+        if (!path) {
+            return res.status(404).json({ message: 'Learning path not found.' });
+        }
+
+        await prisma.$transaction(async (tx) => {
+            await tx.studentProfile.update({
+                where: { userId: userId },
+                data: { careerPath: roleTitle },
+            });
+            await tx.user.update({
+                where: { id: userId },
+                data: { state: UserState.ROLE_CHOSEN },
+            });
+
+            await tx.userPath.updateMany({
+                where: { userId, isActive: true },
+                data: { isActive: false },
+            });
+
+            const newUserPath = await tx.userPath.create({
+                data: {
+                    userId,
+                    pathId: path.id,
+                    isActive: true,
+                },
+            });
+
+            const technologies = (path.technologiesJson as any).technologies || [];
+            for (let i = 0; i < technologies.length; i++) {
+                const tech = technologies[i];
+                await tx.userTechnologyProgress.create({
+                    data: {
+                        userPathId: newUserPath.id,
+                        technologyName: tech.name,
+                        order: tech.order ?? i,
+                        status: i === 0 ? ProgressStatus.ACTIVE : ProgressStatus.LOCKED,
+                    },
+                });
+            }
+        });
+
         const updatedUserWithProfile = await prisma.user.findUnique({
             where: { id: userId },
             include: { studentProfile: true },
@@ -63,5 +88,36 @@ export const selectRole = async (req: Request, res: Response) => {
     } catch (error) {
         console.error('Error selecting role:', error);
         return res.status(500).json({ message: 'An error occurred while selecting the role.' });
+    }
+};
+
+
+export const getAllRoles = async (req: Request, res: Response) => {
+    try {
+        const roles = await prisma.role.findMany({
+            where: { availability: true }
+        });
+        res.status(200).json(roles);
+    } catch (error) {
+        console.error("Failed to get roles:", error);
+        res.status(500).json({ message: 'Internal server error' });
+    }
+};
+
+export const getRoleById = async (req: Request, res: Response) => {
+    try {
+
+        if(typeof req.params.id !== 'string') return res.status(404).json({ message: 'invalid id' });
+
+        const role = await prisma.role.findUnique({
+            where: { id: req.params.id }
+        });
+        if (!role) {
+            return res.status(404).json({ message: 'Role not found' });
+        }
+        res.status(200).json(role);
+    } catch (error) {
+        console.error("Failed to get role by ID:", error);
+        res.status(500).json({ message: 'Internal server error' });
     }
 };
