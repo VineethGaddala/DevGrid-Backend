@@ -6,6 +6,7 @@ import authRoute from './Routes/authRoute';
 import roleRouter from './Routes/roleRoute';
 import adminRouter from './Routes/index'
 import userRouter from './Routes/userProgressRoute'
+import pathRouter from './Routes/pathsRoute'
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -37,6 +38,7 @@ app.use('/auth', authRoute);
 app.use('/roles', roleRouter)
 app.use('/admin', adminRouter)
 app.use('/users', userRouter)
+app.use('/paths', pathRouter)
 
 app.get('/', (req: Request, res: Response) => {
     res.json({ message: 'TypeScript backend server is running successfully!' });

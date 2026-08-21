@@ -95,9 +95,22 @@ export const selectRole = async (req: Request, res: Response) => {
 export const getAllRoles = async (req: Request, res: Response) => {
     try {
         const roles = await prisma.role.findMany({
-            where: { availability: true }
+            // where: { availability: true },
+            orderBy: { createdAt: 'asc' },
         });
-        res.status(200).json(roles);
+
+        const rolesWithPath = roles.map((role) => {
+            return {
+                id: role.id,
+                title: role.title,
+                description: role.description,
+                imageUrl: role.imageUrl ?? '',
+                techStack: role.techStack,
+                availability: role.availability,
+            };
+        });
+
+        res.status(200).json(rolesWithPath);
     } catch (error) {
         console.error("Failed to get roles:", error);
         res.status(500).json({ message: 'Internal server error' });

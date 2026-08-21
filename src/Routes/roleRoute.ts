@@ -4,8 +4,8 @@ import { verifyAccessToken } from '../middlewares/authMiddleware';
 
 const router = Router();
 
-router.get('/roles', getAllRoles);
-router.get('/roles/:id', getRoleById);
+router.get('/', verifyAccessToken, getAllRoles);
+router.get('/:id', verifyAccessToken, getRoleById);
 router.post('/selectRole', verifyAccessToken, selectRole);
 
 

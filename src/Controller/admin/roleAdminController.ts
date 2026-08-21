@@ -9,7 +9,7 @@ const connectionString = process.env.DATABASE_URL;
 const prisma = new PrismaClient({
   adapter: new PrismaPg({
     connectionString,
-  }),
+  }), 
 });
 
 // GET /api/admin/roles - Get all roles

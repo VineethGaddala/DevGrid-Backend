@@ -26,19 +26,14 @@ export const getAllPaths = async (req: Request, res: Response) => {
 // GET /api/admin/paths/:id - Get a single path by ID
 export const getPathById = async (req: Request, res: Response) => {
   const { id } = req.params;
-  console.log("DEBUG: Entered controller", id );
   try {
-    console.log("DEBUG: TYPE OF ID is", typeof id);
     if (typeof id !== 'string') {
       return res.status(400).json({ message: 'Invalid path ID.' });
     }
     const path = await prisma.path.findUnique({ where: { id }, include: { role: true } });
-    console.log("DEBUG: ", path);
     if (!path) {
-      console.log("DEBUG: path in db is not found");
       return res.status(404).json({ message: `Path with ID ${id} not found.` });
     }
-    console.log("DEBUG: PATH ", path);
     res.json(path);
   } catch (error) {
     console.error(`Error fetching path ${id}:`, error);

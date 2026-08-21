@@ -71,10 +71,8 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
 
         const masterPath = userPath.path;
         const masterTechnologies = masterPath.technologiesJson as unknown as TechnologiesJSON[];
-        console.log("DEBUG: masterTechnologies", masterTechnologies);
 
         let userProgress = userPath.technologies;
-        console.log("DEBUG: userProgress", userProgress);
 
         if (!userProgress.length && masterTechnologies.length) {
             userProgress = await prisma.$transaction(async (tx) => {
