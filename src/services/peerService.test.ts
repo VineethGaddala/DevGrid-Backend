@@ -5,8 +5,8 @@ import {
   classifyRoleUsers,
   rankLeaderboardRows,
   recordProgressPeerEffects,
-  type RolePeerUser,
 } from "./peerService";
+import type { RolePeerUser } from "../types/peer";
 
 const profile = (firstName: string) => ({
   username: null,
@@ -53,11 +53,8 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
       id: "learner",
       studentProfile: profile("Asha"),
       userPaths: [{
-        id: "learner-path",
-        pathId: "mern",
         isActive: true,
-        updatedAt: new Date("2026-08-20T00:00:00.000Z"),
-        path: { id: "mern", title: "MERN", roleId: "full-stack" },
+        path: { id: "mern", title: "MERN" },
         technologies: [{ status: "COMPLETED", completedAt: new Date() }, { status: "ACTIVE", completedAt: null }],
       }],
     },
@@ -66,22 +63,16 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
       studentProfile: profile("Ravi"),
       userPaths: [
         {
-          id: "completed-path",
-          pathId: "java",
           isActive: false,
-          updatedAt: new Date("2026-08-18T00:00:00.000Z"),
-          path: { id: "java", title: "Java Spring", roleId: "full-stack" },
+          path: { id: "java", title: "Java Spring" },
           technologies: [
             { status: "COMPLETED", completedAt: new Date("2026-08-17T00:00:00.000Z") },
             { status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") },
           ],
         },
         {
-          id: "new-path",
-          pathId: "python",
           isActive: true,
-          updatedAt: new Date("2026-08-19T00:00:00.000Z"),
-          path: { id: "python", title: "Python", roleId: "full-stack" },
+          path: { id: "python", title: "Python" },
           technologies: [{ status: "ACTIVE", completedAt: null }],
         },
       ],

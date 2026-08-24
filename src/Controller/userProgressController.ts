@@ -3,34 +3,8 @@ import { Prisma, ProgressStatus } from '../generated/prisma/client';
 import { prisma } from '../lib/prisma';
 import { getPeerContext, PeerUnavailableError, recordProgressPeerEffects } from '../services/peerService';
 import { broadcastToRole, broadcastToUser } from '../services/sseHub';
+import type { PathTechnology } from '../types/learningPath';
 // import {Express} from '../types/globlaTypes'
-
-interface Technology {
-    icon: string;
-    name: string;
-    order: number;
-    resources: Resources[];
-}
-
-interface UserTechnologyProgress {
-    id: string;
-    userPathId: string;
-    technologyName: string;
-    order: number;
-    status: 'LOCKED' | 'ACTIVE' | 'COMPLETED';
-}
-interface Resources{
-    title: string;
-    url: string;
-    type: "ARTICLE" | "VIDEO" ;
-}
-
-interface TechnologiesJSON {
-    order: number;
-    name: string;
-    icon: string;
-    resources: Resources[];
-}
 
 /**
  * Get the active learning path and progress for the authenticated user.
@@ -53,29 +27,13 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
             },
             select: {
                 id: true,
-                path: {
-                    select: {
-                        id: true,
-                        title: true,
-                        description: true,
-                        complexity: true,
-                        salary: true,
-                        employers: true,
-                        roleId: true,
-                        technologiesJson: true,
-                        createdAt: true,
-                        updatedAt: true,
-                    },
-                },
+                path: true,
                 technologies: {
                     orderBy: {
                         order: 'asc',
                     },
                     select: {
-                        id: true,
-                        userPathId: true,
                         technologyName: true,
-                        order: true,
                         status: true,
                     },
                 },
@@ -89,7 +47,7 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
 
         const masterPath = userPath.path;
         const masterTechnologies = Array.isArray(masterPath.technologiesJson)
-            ? masterPath.technologiesJson as unknown as TechnologiesJSON[]
+            ? masterPath.technologiesJson as unknown as PathTechnology[]
             : [];
 
         let userProgress = userPath.technologies;
@@ -113,10 +71,7 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
                     where: { userPathId: userPath.id },
                     orderBy: { order: 'asc' },
                     select: {
-                        id: true,
-                        userPathId: true,
                         technologyName: true,
-                        order: true,
                         status: true,
                     },
                 });
@@ -126,8 +81,8 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
         // Combine master path data with user's progress status
         const responseData = {
             ...masterPath,
-            technologiesJson: masterTechnologies.map((tech: Technology) => {
-                const progress = userProgress.find((p: UserTechnologyProgress) => p.technologyName.toLowerCase() === tech.name.toLowerCase());
+            technologiesJson: masterTechnologies.map((tech) => {
+                const progress = userProgress.find((item) => item.technologyName.toLowerCase() === tech.name.toLowerCase());
                 return {
                     ...tech,
                     status: progress ? progress.status : 'LOCKED', // Fallback to LOCKED
@@ -166,7 +121,6 @@ export const updateUserProgress = async (req: Request, res: Response) => {
                 technologies: {
                     select: {
                         id: true,
-                        userPathId: true,
                         technologyName: true,
                         order: true,
                         status: true,
@@ -182,7 +136,8 @@ export const updateUserProgress = async (req: Request, res: Response) => {
 
         // Find the technology to mark as completed
         const currentTechProgress = activeUserPath.technologies.find(
-            (t: UserTechnologyProgress) => t.technologyName.toLowerCase() === technologyName.toLowerCase() && t.status === 'ACTIVE'
+            (technology) => technology.technologyName.toLowerCase() === technologyName.toLowerCase()
+                && technology.status === 'ACTIVE'
         );
 
         if (!currentTechProgress) {

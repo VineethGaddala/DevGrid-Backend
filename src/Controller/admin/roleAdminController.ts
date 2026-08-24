@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
-import { PrismaClient, Prisma } from '../../generated/prisma/client';
+import { PrismaClient } from '../../generated/prisma/client';
 import { PrismaPg } from "@prisma/adapter-pg";
 
 
@@ -16,15 +16,7 @@ const prisma = new PrismaClient({
 export const getAllRoles = async (req: Request, res: Response) => {
   try {
     const roles = await prisma.role.findMany({
-      select: {
-        id: true,
-        title: true,
-        description: true,
-        techStack: true,
-        availability: true,
-        imageUrl: true,
-        createdAt: true,
-        updatedAt: true,
+      include: {
         paths: true,
       },
     });

@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
-import { PrismaClient, Prisma } from '../../generated/prisma/client';
+import { PrismaClient } from '../../generated/prisma/client';
 import { PrismaPg } from "@prisma/adapter-pg";
 
 
@@ -16,17 +16,7 @@ const prisma = new PrismaClient({
 export const getAllPaths = async (req: Request, res: Response) => {
   try {
     const paths = await prisma.path.findMany({
-      select: {
-        id: true,
-        title: true,
-        description: true,
-        complexity: true,
-        salary: true,
-        employers: true,
-        roleId: true,
-        technologiesJson: true,
-        createdAt: true,
-        updatedAt: true,
+      include: {
         role: true,
       },
     });
@@ -46,17 +36,7 @@ export const getPathById = async (req: Request, res: Response) => {
     }
     const path = await prisma.path.findUnique({
       where: { id },
-      select: {
-        id: true,
-        title: true,
-        description: true,
-        complexity: true,
-        salary: true,
-        employers: true,
-        roleId: true,
-        technologiesJson: true,
-        createdAt: true,
-        updatedAt: true,
+      include: {
         role: true,
       },
     });

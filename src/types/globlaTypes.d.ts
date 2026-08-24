@@ -1,5 +1,5 @@
 import { JwtPayload } from 'jsonwebtoken';
-import { AccessTokenPayload } from '../utils/tokenUtils';
+import type { AccessTokenPayload } from './auth';
 
 export declare global {
     namespace Express {

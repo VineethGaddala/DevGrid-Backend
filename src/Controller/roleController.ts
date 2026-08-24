@@ -115,17 +115,7 @@ export const selectRole = async (req: Request, res: Response) => {
 
         const updatedUserWithProfile = await prisma.user.findUnique({
             where: { id: userId },
-            select: {
-                id: true,
-                email: true,
-                passwordHash: true,
-                role: true,
-                isVerified: true,
-                isActive: true,
-                lastLoginAt: true,
-                createdAt: true,
-                updatedAt: true,
-                state: true,
+            include: {
                 studentProfile: true,
             },
         });

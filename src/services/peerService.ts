@@ -1,6 +1,9 @@
 import { Prisma } from "../generated/prisma/client";
 import { DatabaseClient } from "../lib/prisma";
+import type { PeerProfile, RolePeerUser } from "../types/peer";
 import { createNotificationWithOutbox } from "./notificationService";
+
+export type { RolePeerUser } from "../types/peer";
 
 export class PeerUnavailableError extends Error {}
 
@@ -27,13 +30,6 @@ export const rankLeaderboardRows = <T extends { percentage: number; displayName:
   });
 };
 
-type PeerProfile = {
-  username: string | null;
-  firstName: string;
-  lastName: string | null;
-  avatarUrl: string | null;
-} | null;
-
 export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile }) => {
   const username = user.studentProfile?.username?.trim();
   const fullName = [user.studentProfile?.firstName, user.studentProfile?.lastName]
@@ -46,19 +42,6 @@ export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile 
     displayName: username || fullName || "DevGrid Learner",
     avatarUrl: user.studentProfile?.avatarUrl ?? null,
   };
-};
-
-export type RolePeerUser = {
-  id: string;
-  studentProfile: PeerProfile;
-  userPaths: Array<{
-    id: string;
-    pathId: string;
-    isActive: boolean;
-    updatedAt: Date;
-    path: { id: string; title: string; roleId: string };
-    technologies: Array<{ status: string; completedAt: Date | null }>;
-  }>;
 };
 
 const completedPath = (userPath: RolePeerUser["userPaths"][number]) => {
@@ -133,19 +116,15 @@ export const getPeerContext = async (db: DatabaseClient, userId: string) => {
   const activePath = await db.userPath.findFirst({
     where: { userId, isActive: true },
     select: {
-      id: true,
       userId: true,
       pathId: true,
       user: { select: { role: true, isActive: true } },
       path: {
         select: {
-          id: true,
           title: true,
-          roleId: true,
           role: { select: { id: true, title: true } },
         },
       },
-      technologies: { select: { status: true, completedAt: true } },
     },
   });
 
@@ -176,11 +155,8 @@ export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {
       userPaths: {
         where: { path: { roleId } },
         select: {
-          id: true,
-          pathId: true,
           isActive: true,
-          updatedAt: true,
-          path: { select: { id: true, title: true, roleId: true } },
+          path: { select: { id: true, title: true } },
           technologies: { select: { status: true, completedAt: true } },
         },
       },

@@ -90,17 +90,7 @@ export const login = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({
       where: { email },
-      select: {
-        id: true,
-        email: true,
-        passwordHash: true,
-        role: true,
-        isVerified: true,
-        isActive: true,
-        lastLoginAt: true,
-        createdAt: true,
-        updatedAt: true,
-        state: true,
+      include: {
         studentProfile: true,
       },
     });
@@ -158,17 +148,7 @@ export const refreshToken = async (req: Request, res: Response) => {
 
   const user = await prisma.user.findUnique({
     where: { id: payload.sub },
-    select: {
-      id: true,
-      email: true,
-      passwordHash: true,
-      role: true,
-      isVerified: true,
-      isActive: true,
-      lastLoginAt: true,
-      createdAt: true,
-      updatedAt: true,
-      state: true,
+    include: {
       studentProfile: true,
     },
   });

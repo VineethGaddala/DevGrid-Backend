@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { AccessTokenPayload } from '../utils/tokenUtils';
+import type { AccessTokenPayload } from '../types/auth';
 
 
 

@@ -3,17 +3,9 @@ import { hostname } from "os";
 import webpush from "web-push";
 import { NotificationType, Prisma } from "../generated/prisma/client";
 import { DatabaseClient, prisma } from "../lib/prisma";
+import type { NotificationInput } from "../types/notification";
 
 class QuietHoursDelay extends Error {}
-
-type NotificationInput = {
-  userId: string;
-  type: NotificationType;
-  title: string;
-  body: string;
-  targetUrl?: string;
-  data?: Prisma.InputJsonValue;
-};
 
 export const createNotificationWithOutbox = async (db: DatabaseClient, input: NotificationInput) => {
   const notification = await db.notification.create({
