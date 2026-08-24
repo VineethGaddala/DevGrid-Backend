@@ -1,0 +1,264 @@
+import { Prisma } from "../generated/prisma/client";
+import { DatabaseClient } from "../lib/prisma";
+import { createNotificationWithOutbox } from "./notificationService";
+
+export class PeerUnavailableError extends Error {}
+
+export const calculateProgress = (technologies: Array<{ status: string }>) => {
+  const total = technologies.length;
+  const completed = technologies.filter((technology) => technology.status === "COMPLETED").length;
+  return {
+    completed,
+    total,
+    percentage: total ? Math.round((completed / total) * 100) : 0,
+  };
+};
+
+export const rankLeaderboardRows = <T extends { percentage: number; displayName: string }>(rows: T[]) => {
+  const sortedRows = [...rows].sort(
+    (left, right) => right.percentage - left.percentage || left.displayName.localeCompare(right.displayName),
+  );
+  let previousPercentage: number | null = null;
+  let rank = 0;
+  return sortedRows.map((row) => {
+    if (row.percentage !== previousPercentage) rank += 1;
+    previousPercentage = row.percentage;
+    return { ...row, rank };
+  });
+};
+
+type PeerProfile = {
+  username: string | null;
+  firstName: string;
+  lastName: string | null;
+  avatarUrl: string | null;
+} | null;
+
+export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile }) => {
+  const username = user.studentProfile?.username?.trim();
+  const fullName = [user.studentProfile?.firstName, user.studentProfile?.lastName]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+
+  return {
+    id: user.id,
+    displayName: username || fullName || "DevGrid Learner",
+    avatarUrl: user.studentProfile?.avatarUrl ?? null,
+  };
+};
+
+export type RolePeerUser = {
+  id: string;
+  studentProfile: PeerProfile;
+  userPaths: Array<{
+    id: string;
+    pathId: string;
+    isActive: boolean;
+    updatedAt: Date;
+    path: { id: string; title: string; roleId: string };
+    technologies: Array<{ status: string; completedAt: Date | null }>;
+  }>;
+};
+
+const completedPath = (userPath: RolePeerUser["userPaths"][number]) => {
+  const progress = calculateProgress(userPath.technologies);
+  if (!progress.total || progress.completed !== progress.total) return null;
+  const completionDates = userPath.technologies
+    .map((technology) => technology.completedAt)
+    .filter((date): date is Date => Boolean(date));
+  const completedAt = completionDates.length
+    ? new Date(Math.max(...completionDates.map((date) => date.getTime())))
+    : null;
+  return {
+    pathId: userPath.path.id,
+    pathTitle: userPath.path.title,
+    completedAt,
+  };
+};
+
+export const classifyRoleUsers = (users: RolePeerUser[]) => {
+  const learners: Array<ReturnType<typeof presentPeerUser> & {
+    pathId: string;
+    pathTitle: string;
+    completed: number;
+    total: number;
+    percentage: number;
+  }> = [];
+  const alumni: Array<ReturnType<typeof presentPeerUser> & {
+    alumniSince: Date | null;
+    completedPaths: Array<{ pathId: string; pathTitle: string; completedAt: Date | null }>;
+  }> = [];
+
+  for (const user of users) {
+    const completedPaths = user.userPaths
+      .map(completedPath)
+      .filter((path): path is NonNullable<typeof path> => Boolean(path))
+      .sort((left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0));
+
+    if (completedPaths.length) {
+      const datedCompletions = completedPaths
+        .map((path) => path.completedAt)
+        .filter((date): date is Date => Boolean(date));
+      alumni.push({
+        ...presentPeerUser(user),
+        alumniSince: datedCompletions.length
+          ? new Date(Math.min(...datedCompletions.map((date) => date.getTime())))
+          : null,
+        completedPaths,
+      });
+      continue;
+    }
+
+    const activePath = user.userPaths.find((userPath) => userPath.isActive);
+    if (!activePath) continue;
+    learners.push({
+      ...presentPeerUser(user),
+      pathId: activePath.path.id,
+      pathTitle: activePath.path.title,
+      ...calculateProgress(activePath.technologies),
+    });
+  }
+
+  const rankedLearners = rankLeaderboardRows(learners);
+  const sortedAlumni = alumni.sort(
+    (left, right) =>
+      (right.alumniSince?.getTime() ?? 0) - (left.alumniSince?.getTime() ?? 0)
+      || left.displayName.localeCompare(right.displayName),
+  );
+  return { learners: rankedLearners, alumni: sortedAlumni };
+};
+
+export const getPeerContext = async (db: DatabaseClient, userId: string) => {
+  const activePath = await db.userPath.findFirst({
+    where: { userId, isActive: true },
+    select: {
+      id: true,
+      userId: true,
+      pathId: true,
+      user: { select: { role: true, isActive: true } },
+      path: {
+        select: {
+          id: true,
+          title: true,
+          roleId: true,
+          role: { select: { id: true, title: true } },
+        },
+      },
+      technologies: { select: { status: true, completedAt: true } },
+    },
+  });
+
+  if (!activePath) throw new PeerUnavailableError("Choose a learning path before joining peers.");
+  if (!activePath.user.isActive || activePath.user.role !== "STUDENT") {
+    throw new PeerUnavailableError("Peer communities are available only to students.");
+  }
+  return { activePath, role: activePath.path.role };
+};
+
+export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {
+  const users = await db.user.findMany({
+    where: {
+      role: "STUDENT",
+      isActive: true,
+      userPaths: { some: { path: { roleId } } },
+    },
+    select: {
+      id: true,
+      studentProfile: {
+        select: {
+          username: true,
+          firstName: true,
+          lastName: true,
+          avatarUrl: true,
+        },
+      },
+      userPaths: {
+        where: { path: { roleId } },
+        select: {
+          id: true,
+          pathId: true,
+          isActive: true,
+          updatedAt: true,
+          path: { select: { id: true, title: true, roleId: true } },
+          technologies: { select: { status: true, completedAt: true } },
+        },
+      },
+    },
+  });
+
+  return classifyRoleUsers(users);
+};
+
+export const recordProgressPeerEffects = async (
+  tx: Prisma.TransactionClient,
+  context: Awaited<ReturnType<typeof getPeerContext>>,
+  technologyProgressId: string,
+  technologyName: string,
+  completedBefore: number,
+  total: number,
+) => {
+  const percentAfter = total ? Math.round(((completedBefore + 1) / total) * 100) : 0;
+  const activity = await tx.competitionActivity.create({
+    data: {
+      roleId: context.role.id,
+      actorId: context.activePath.userId,
+      type: "MILESTONE_REACHED",
+      technologyName,
+      percentAfter,
+      dedupeKey: `technology-progress:${technologyProgressId}:completed`,
+    },
+    select: { id: true },
+  });
+
+  const actor = await tx.user.findUniqueOrThrow({
+    where: { id: context.activePath.userId },
+    select: {
+      id: true,
+      studentProfile: {
+        select: { username: true, firstName: true, lastName: true, avatarUrl: true },
+      },
+    },
+  });
+  const actorName = presentPeerUser(actor).displayName;
+  const learnerNotification = await createNotificationWithOutbox(tx, {
+    userId: context.activePath.userId,
+    type: "MILESTONE",
+    title: `Congratulations! You have completed ${technologyName}.`,
+    body: `You reached a new technology milestone in ${context.activePath.path.title}.`,
+    targetUrl: "/peers",
+    data: { activityId: activity.id, technologyName, percentAfter, isPersonal: true },
+  });
+  const peerPaths = await tx.userPath.findMany({
+    where: {
+      isActive: true,
+      userId: { not: context.activePath.userId },
+      path: { roleId: context.role.id },
+      user: { role: "STUDENT", isActive: true },
+    },
+    distinct: ["userId"],
+    select: { userId: true },
+  });
+
+  const peerNotifications: Array<{ userId: string; notificationId: string }> = [];
+  for (const peer of peerPaths) {
+    const notification = await createNotificationWithOutbox(tx, {
+      userId: peer.userId,
+      type: "MILESTONE",
+      title: `${actorName} completed ${technologyName}`,
+      body: `A learner in your role community completed a new technology milestone in ${context.activePath.path.title}.`,
+      targetUrl: "/peers",
+      data: { activityId: activity.id, technologyName, percentAfter },
+    });
+    peerNotifications.push({ userId: peer.userId, notificationId: notification.id });
+  }
+
+  return {
+    activity,
+    percentAfter,
+    milestone: technologyName,
+    becameAlumni: percentAfter === 100,
+    learnerNotificationId: learnerNotification.id,
+    peerNotifications,
+  };
+};

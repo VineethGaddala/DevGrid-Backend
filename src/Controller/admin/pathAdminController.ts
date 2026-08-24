@@ -15,7 +15,21 @@ const prisma = new PrismaClient({
 // GET /api/admin/paths - Get all paths
 export const getAllPaths = async (req: Request, res: Response) => {
   try {
-    const paths = await prisma.path.findMany({ include: { role: true } });
+    const paths = await prisma.path.findMany({
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        complexity: true,
+        salary: true,
+        employers: true,
+        roleId: true,
+        technologiesJson: true,
+        createdAt: true,
+        updatedAt: true,
+        role: true,
+      },
+    });
     res.json(paths);
   } catch (error) {
     console.error("Error fetching paths:", error);
@@ -30,7 +44,22 @@ export const getPathById = async (req: Request, res: Response) => {
     if (typeof id !== 'string') {
       return res.status(400).json({ message: 'Invalid path ID.' });
     }
-    const path = await prisma.path.findUnique({ where: { id }, include: { role: true } });
+    const path = await prisma.path.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        complexity: true,
+        salary: true,
+        employers: true,
+        roleId: true,
+        technologiesJson: true,
+        createdAt: true,
+        updatedAt: true,
+        role: true,
+      },
+    });
     if (!path) {
       return res.status(404).json({ message: `Path with ID ${id} not found.` });
     }

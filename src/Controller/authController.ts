@@ -2,7 +2,7 @@ import "dotenv/config";
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient, UserRole } from '../../src/generated/prisma/client';
+import { PrismaClient, UserRole } from '../generated/prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
@@ -90,7 +90,19 @@ export const login = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({
       where: { email },
-      include: { studentProfile: true },
+      select: {
+        id: true,
+        email: true,
+        passwordHash: true,
+        role: true,
+        isVerified: true,
+        isActive: true,
+        lastLoginAt: true,
+        createdAt: true,
+        updatedAt: true,
+        state: true,
+        studentProfile: true,
+      },
     });
     if (!user) {
       return res.status(401).json({ message: 'Invalid credentials.' });
@@ -146,7 +158,19 @@ export const refreshToken = async (req: Request, res: Response) => {
 
   const user = await prisma.user.findUnique({
     where: { id: payload.sub },
-    include: { studentProfile: true }, // Ensure studentProfile is fetched
+    select: {
+      id: true,
+      email: true,
+      passwordHash: true,
+      role: true,
+      isVerified: true,
+      isActive: true,
+      lastLoginAt: true,
+      createdAt: true,
+      updatedAt: true,
+      state: true,
+      studentProfile: true,
+    },
   });
 
   if (!user) return res.status(401).json({ accessToken: '' });

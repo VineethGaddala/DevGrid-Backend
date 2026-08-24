@@ -7,7 +7,9 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "ts-node-dev src/index.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "worker": "ts-node-dev src/worker.ts",
+    "worker:start": "node dist/worker.js",
+    "test": "npm run build && node --test dist/services/peerService.test.js"
   },
   "keywords": [],
   "author": "Vineeth",
@@ -24,7 +26,8 @@
     "js-cookie": "^3.0.8",
     "pg": "^8.23.0",
     "ts-node": "^10.9.2",
-    "ts-node-dev": "^2.0.0"
+    "ts-node-dev": "^2.0.0",
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -34,6 +37,7 @@
     "@types/js-cookie": "^3.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.2.0",
+    "@types/web-push": "^3.6.4",
     "dotenv": "^17.4.2",
     "jsonwebtoken": "^9.0.3",
     "nodemon": "^3.1.14",

@@ -15,7 +15,19 @@ const prisma = new PrismaClient({
 // GET /api/admin/roles - Get all roles
 export const getAllRoles = async (req: Request, res: Response) => {
   try {
-    const roles = await prisma.role.findMany({ include: { paths: true } });
+    const roles = await prisma.role.findMany({
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        techStack: true,
+        availability: true,
+        imageUrl: true,
+        createdAt: true,
+        updatedAt: true,
+        paths: true,
+      },
+    });
     res.json(roles);
   } catch (error) {
     console.error("Error fetching roles:", error);

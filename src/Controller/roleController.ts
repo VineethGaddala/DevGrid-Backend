@@ -1,43 +1,58 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
-import { PrismaPg } from "@prisma/adapter-pg";
 import { randomBytes } from 'crypto';
-import { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient, UserState, ProgressStatus } from '../../src/generated/prisma/client';
-import { generateAccessToken, generateRefreshToken, sendRefreshToken, AccessTokenPayload } from "../utils/tokenUtils";
-
-
-
-const connectionString = process.env.DATABASE_URL;
-
-const prisma = new PrismaClient({
-  adapter: new PrismaPg({
-    connectionString,
-  }),
-});
+import { UserState, ProgressStatus } from '../generated/prisma/client';
+import { generateAccessToken } from "../utils/tokenUtils";
+import { prisma } from "../lib/prisma";
 
 export const selectRole = async (req: Request, res: Response) => {
-    const { roleTitle } = req.body;
+    const { pathId } = req.body;
     const userId = req.user?.sub;
 
-    if (!roleTitle) return res.status(400).json({ message: 'Role title is required.' });
+    if (!pathId || typeof pathId !== 'string') return res.status(400).json({ message: 'Path ID is required.' });
 
     if (!userId) return res.status(401).json({ message: 'User not authenticated.' });
 
 
     try {
-        const path = await prisma.path.findFirst({
-            where: { title: roleTitle },
+        const path = await prisma.path.findUnique({
+            where: { id: pathId },
+            select: {
+                id: true,
+                title: true,
+                roleId: true,
+                technologiesJson: true,
+                role: { select: { title: true } },
+            },
         });
 
         if (!path) {
             return res.status(404).json({ message: 'Learning path not found.' });
         }
 
+        const technologies = Array.isArray(path.technologiesJson)
+            ? path.technologiesJson.filter((technology): technology is { name: string; order?: number } =>
+                Boolean(
+                    technology
+                    && typeof technology === 'object'
+                    && 'name' in technology
+                    && typeof technology.name === 'string'
+                    && technology.name.trim(),
+                ),
+            )
+            : [];
+        if (!technologies.length) {
+            return res.status(400).json({ message: 'This learning path does not contain any technologies yet.' });
+        }
+
         await prisma.$transaction(async (tx) => {
+            const previousActivePath = await tx.userPath.findFirst({
+                where: { userId, isActive: true },
+                select: { pathId: true },
+            });
             await tx.studentProfile.update({
                 where: { userId: userId },
-                data: { careerPath: roleTitle },
+                data: { careerPath: path.title },
             });
             await tx.user.update({
                 where: { id: userId },
@@ -49,31 +64,70 @@ export const selectRole = async (req: Request, res: Response) => {
                 data: { isActive: false },
             });
 
-            const newUserPath = await tx.userPath.create({
-                data: {
-                    userId,
-                    pathId: path.id,
-                    isActive: true,
-                },
+            const existingUserPath = await tx.userPath.findUnique({
+                where: { userId_pathId: { userId, pathId: path.id } },
+                select: { id: true },
             });
 
-            const technologies = (path.technologiesJson as any).technologies || [];
-            for (let i = 0; i < technologies.length; i++) {
-                const tech = technologies[i];
-                await tx.userTechnologyProgress.create({
+            const selectedUserPath = existingUserPath
+                ? await tx.userPath.update({
+                    where: { id: existingUserPath.id },
+                    data: { isActive: true },
+                    select: { id: true, updatedAt: true },
+                })
+                : await tx.userPath.create({
+                    data: { userId, pathId: path.id, isActive: true },
+                    select: { id: true, updatedAt: true },
+                });
+
+            const progressCount = existingUserPath
+                ? await tx.userTechnologyProgress.count({ where: { userPathId: selectedUserPath.id } })
+                : 0;
+
+            if (!existingUserPath || progressCount === 0) {
+                for (let i = 0; i < technologies.length; i++) {
+                    const tech = technologies[i];
+                    if (!tech) continue;
+                    const order = typeof tech.order === 'number' ? tech.order : i;
+                    await tx.userTechnologyProgress.create({
+                        data: {
+                            userPathId: selectedUserPath.id,
+                            technologyName: tech.name,
+                            order,
+                            status: i === 0 ? ProgressStatus.ACTIVE : ProgressStatus.LOCKED,
+                        },
+                    });
+                }
+            }
+
+            if (previousActivePath && previousActivePath.pathId !== path.id) {
+                await tx.competitionActivity.create({
                     data: {
-                        userPathId: newUserPath.id,
-                        technologyName: tech.name,
-                        order: tech.order ?? i,
-                        status: i === 0 ? ProgressStatus.ACTIVE : ProgressStatus.LOCKED,
+                        roleId: path.roleId,
+                        actorId: userId,
+                        type: "PATH_CHANGED",
+                        dedupeKey: `user-path:${selectedUserPath.id}:activated:${selectedUserPath.updatedAt.toISOString()}`,
                     },
+                    select: { id: true },
                 });
             }
         });
 
         const updatedUserWithProfile = await prisma.user.findUnique({
             where: { id: userId },
-            include: { studentProfile: true },
+            select: {
+                id: true,
+                email: true,
+                passwordHash: true,
+                role: true,
+                isVerified: true,
+                isActive: true,
+                lastLoginAt: true,
+                createdAt: true,
+                updatedAt: true,
+                state: true,
+                studentProfile: true,
+            },
         });
 
         if (!updatedUserWithProfile) return res.status(404).json({ message: 'User not found after update.' });
@@ -81,10 +135,11 @@ export const selectRole = async (req: Request, res: Response) => {
         const sessionId = randomBytes(16).toString('hex');
 
         const accessToken = generateAccessToken(updatedUserWithProfile, sessionId);
-        const refreshToken = generateRefreshToken(updatedUserWithProfile, sessionId);
-
-        sendRefreshToken(res, refreshToken);
-        return res.status(200).json({ message: 'Role selected successfully.', accessToken });
+        return res.status(200).json({
+            message: 'Learning path selected successfully.',
+            accessToken,
+            selection: { pathId: path.id, pathTitle: path.title, roleId: path.roleId, roleTitle: path.role.title },
+        });
     } catch (error) {
         console.error('Error selecting role:', error);
         return res.status(500).json({ message: 'An error occurred while selecting the role.' });
