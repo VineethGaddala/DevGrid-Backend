@@ -3,7 +3,7 @@ import { getAllPaths, getPathById, getPathByTitle } from '../Controller/admin/pa
 
 const router = Router();
 router.get('/', getAllPaths);
-router.get('/:id', getPathById);
 router.get('/title/:title', getPathByTitle);
+router.get('/:id', getPathById);
 
 export default router;

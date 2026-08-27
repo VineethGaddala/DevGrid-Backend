@@ -45,9 +45,9 @@ export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile 
 };
 
 const completedPath = (userPath: RolePeerUser["userPaths"][number]) => {
-  const progress = calculateProgress(userPath.technologies);
+  const progress = calculateProgress(userPath.nodes);
   if (!progress.total || progress.completed !== progress.total) return null;
-  const completionDates = userPath.technologies
+  const completionDates = userPath.nodes
     .map((technology) => technology.completedAt)
     .filter((date): date is Date => Boolean(date));
   const completedAt = completionDates.length
@@ -99,7 +99,7 @@ export const classifyRoleUsers = (users: RolePeerUser[]) => {
       ...presentPeerUser(user),
       pathId: activePath.path.id,
       pathTitle: activePath.path.title,
-      ...calculateProgress(activePath.technologies),
+      ...calculateProgress(activePath.nodes),
     });
   }
 
@@ -157,7 +157,7 @@ export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {
         select: {
           isActive: true,
           path: { select: { id: true, title: true } },
-          technologies: { select: { status: true, completedAt: true } },
+          nodes: { select: { status: true, completedAt: true } },
         },
       },
     },

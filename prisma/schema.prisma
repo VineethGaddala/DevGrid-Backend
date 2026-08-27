@@ -49,6 +49,9 @@ model User {
   notifications          Notification[]
   notificationPreference NotificationPreference?
   pushSubscriptions      PushSubscription[]
+  assessmentAttempts     AssessmentAttempt[]
+  assessmentsCreated     ResourceAssessment[]    @relation("AssessmentCreator")
+  assessmentsPublished   ResourceAssessment[]    @relation("AssessmentPublisher")
 
   @@index([role])
   @@index([isActive])
@@ -115,13 +118,15 @@ model Path {
   complexity  String // e.g., "Beginner", "Intermediate"
   salary      String // e.g., "3L-6L"
   employers   String[]
+  fresherDemand Int @default(50) // Comparative demand score for entry-level roles (0-100)
 
   roleId String
   role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
   technologiesJson Json
 
-  userPaths UserPath[]
+  userPaths           UserPath[]
+  resourceAssessments ResourceAssessment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -152,25 +157,169 @@ model UserPath {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  technologies UserTechnologyProgress[]
+  nodes              UserNodeProgress[]
+  assessmentAttempts AssessmentAttempt[]
 
   @@unique([userId, pathId]) // A user can only be on a path once
   @@index([userId, isActive])
   @@index([pathId, isActive])
 }
 
-model UserTechnologyProgress {
+model UserNodeProgress {
   id         String   @id @default(uuid())
   userPathId String
   userPath   UserPath @relation(fields: [userPathId], references: [id], onDelete: Cascade)
 
-  technologyName String // e.g., "HTML", "React", "Node.js"
-  order          Int // The order of this technology when the user started the path
-  status         ProgressStatus @default(LOCKED)
-  completedAt    DateTime?
-  updatedAt      DateTime       @updatedAt
+  nodeId    String
+  nodeTitle String
+  order     Int
+  status    ProgressStatus @default(LOCKED)
 
-  @@unique([userPathId, technologyName])
+  completedAt                    DateTime?
+  completedByAssessmentAttemptId String?             @unique
+  completedByAssessmentAttempt   AssessmentAttempt?  @relation("CompletedNodeAttempt", fields: [completedByAssessmentAttemptId], references: [id], onDelete: SetNull)
+  assessmentAttempts             AssessmentAttempt[] @relation("NodeAssessmentAttempts")
+  updatedAt                      DateTime            @updatedAt
+
+  @@unique([userPathId, nodeId])
+  @@index([userPathId, order])
+}
+
+//- SOURCE-GROUNDED ASSESSMENT MODELS -//
+
+enum AssessmentBankStatus {
+  DRAFT
+  GENERATION_QUEUED
+  GENERATING
+  REVIEW_REQUIRED
+  PUBLISHED
+  FAILED
+  ARCHIVED
+}
+
+enum AssessmentAttemptStatus {
+  IN_PROGRESS
+  MASTERED
+  INVALIDATED
+}
+
+enum AssessmentDifficulty {
+  EASY
+  MEDIUM
+  ADVANCED
+}
+
+enum AssessmentStageStatus {
+  IN_PROGRESS
+  PASSED
+  FAILED
+}
+
+enum AssessmentIntegrityEventType {
+  FULLSCREEN_EXIT
+  PAGE_HIDDEN
+  WINDOW_BLUR
+  ASSESSMENT_EXIT
+  COPY_ATTEMPT
+  CONTEXT_MENU_ATTEMPT
+  BLOCKED_SHORTCUT
+}
+
+model ResourceAssessment {
+  id                       String               @id @default(uuid())
+  pathId                   String
+  nodeId                   String
+  resourceId               String
+  resourceUrlSnapshot      String
+  nodeTechnologies         String[]
+  transcriptFormat         String?
+  transcriptText           String?              @db.Text
+  transcriptHash           String?
+  transcriptSectionsJson   Json                 @default("[]")
+  questionBankJson         Json                 @default("[]")
+  bankRevision             Int                  @default(0)
+  status                   AssessmentBankStatus @default(DRAFT)
+  generationError          String?              @db.Text
+  sourceName               String?
+  authorizationBasis       String?              @db.Text
+  authorizationConfirmedAt DateTime?
+  createdById              String
+  publishedById            String?
+  publishedAt              DateTime?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  path        Path                @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  createdBy   User                @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  publishedBy User?               @relation("AssessmentPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+  attempts    AssessmentAttempt[]
+
+  @@unique([pathId, resourceId])
+  @@index([pathId, nodeId, status])
+}
+
+model AssessmentAttempt {
+  id                   String                  @id @default(uuid())
+  userId               String
+  userPathId           String
+  nodeProgressId       String
+  resourceAssessmentId String
+  bankRevision         Int
+  nodeTitleSnapshot    String
+  technologiesSnapshot String[]
+  status               AssessmentAttemptStatus @default(IN_PROGRESS)
+  startedAt            DateTime                @default(now())
+  completedAt          DateTime?
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userPath              UserPath                 @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+  nodeProgress          UserNodeProgress         @relation("NodeAssessmentAttempts", fields: [nodeProgressId], references: [id], onDelete: Cascade)
+  resourceAssessment    ResourceAssessment       @relation(fields: [resourceAssessmentId], references: [id], onDelete: Cascade)
+  stageAttempts         AssessmentStageAttempt[]
+  completedNodeProgress UserNodeProgress?        @relation("CompletedNodeAttempt")
+
+  @@unique([userPathId, nodeProgressId, resourceAssessmentId])
+  @@index([userId, status, updatedAt])
+}
+
+model AssessmentStageAttempt {
+  id                  String                @id @default(uuid())
+  assessmentAttemptId String
+  difficulty          AssessmentDifficulty
+  attemptNumber       Int
+  questionSetJson     Json
+  responsesJson       Json                  @default("[]")
+  totalQuestions      Int
+  requiredCorrect     Int
+  correctCount        Int?
+  status              AssessmentStageStatus @default(IN_PROGRESS)
+  integrityViolationCount Int                @default(0)
+  integrityFailedAt     DateTime?
+  retryAvailableAt      DateTime?
+  startedAt           DateTime              @default(now())
+  submittedAt         DateTime?
+
+  assessmentAttempt AssessmentAttempt @relation(fields: [assessmentAttemptId], references: [id], onDelete: Cascade)
+  integrityEvents  AssessmentIntegrityEvent[]
+
+  @@unique([assessmentAttemptId, difficulty, attemptNumber])
+  @@index([assessmentAttemptId, difficulty, status])
+}
+
+model AssessmentIntegrityEvent {
+  id                 String                       @id
+  stageAttemptId     String
+  type               AssessmentIntegrityEventType
+  countsAsViolation  Boolean
+  clientOccurredAt   DateTime
+  serverReceivedAt   DateTime                     @default(now())
+  metadata           Json?
+
+  stageAttempt AssessmentStageAttempt @relation(fields: [stageAttemptId], references: [id], onDelete: Cascade)
+
+  @@index([stageAttemptId, serverReceivedAt])
 }
 
 //- ROLE PEER MODELS -//
@@ -189,7 +338,6 @@ enum CheerTemplate {
 enum NotificationType {
   CHEER
   MILESTONE
-  WEEKLY_DIGEST
 }
 
 enum OutboxStatus {
@@ -254,7 +402,6 @@ model NotificationPreference {
   pushEnabled     Boolean  @default(false)
   cheersPush      Boolean  @default(true)
   milestonesPush  Boolean  @default(true)
-  digestPush      Boolean  @default(true)
   quietHoursStart Int?
   quietHoursEnd   Int?
   timezone        String   @default("UTC")

@@ -43,10 +43,10 @@ export const getMyProfile = async (req: Request, res: Response) => {
                 role: { select: { id: true, title: true } },
               },
             },
-            technologies: {
+            nodes: {
               orderBy: { order: "asc" },
               select: {
-                technologyName: true,
+                nodeTitle: true,
                 status: true,
                 completedAt: true,
                 order: true,
@@ -64,17 +64,17 @@ export const getMyProfile = async (req: Request, res: Response) => {
     if (!user) return res.status(404).json({ message: "Profile not found." });
 
     const activePath = user.userPaths[0] ?? null;
-    const progress = activePath ? calculateProgress(activePath.technologies) : null;
+    const progress = activePath ? calculateProgress(activePath.nodes) : null;
     const completedTechnologies = activePath
-      ? activePath.technologies
+      ? activePath.nodes
           .filter((technology) => technology.status === "COMPLETED")
           .map((technology) => ({
-            name: technology.technologyName,
+            name: technology.nodeTitle,
             completedAt: technology.completedAt,
             order: technology.order,
           }))
       : [];
-    const currentTechnology = activePath?.technologies.find(
+    const currentTechnology = activePath?.nodes.find(
       (technology) => technology.status === "ACTIVE",
     ) ?? null;
 
@@ -121,7 +121,7 @@ export const getMyProfile = async (req: Request, res: Response) => {
             completed: progress.completed,
             total: progress.total,
             percentage: progress.percentage,
-            currentTechnology: currentTechnology?.technologyName ?? null,
+            currentTechnology: currentTechnology?.nodeTitle ?? null,
             completedTechnologies,
           }
         : null,

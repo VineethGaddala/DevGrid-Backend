@@ -1,149 +1,210 @@
-import "dotenv/config";
-import { Request, Response } from 'express';
-import { PrismaClient } from '../../generated/prisma/client';
-import { PrismaPg } from "@prisma/adapter-pg";
+import { Request, Response } from "express";
+import { Prisma } from "../../generated/prisma/client";
+import { prisma } from "../../lib/prisma";
+import {
+  LearningNodeValidationError,
+  normalizeLearningNodes,
+} from "../../services/learningNodeService";
+import { syncNodeProgress } from "../../services/nodeProgressService";
 
+const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 
-const connectionString = process.env.DATABASE_URL;
+const sendError = (res: Response, status: number, message: string, code: string, details: unknown = {}) =>
+  res.status(status).json({ message, code, details });
 
-const prisma = new PrismaClient({
-  adapter: new PrismaPg({
-    connectionString,
-  }),
-});
+const normalizePathNodes = (value: unknown, existing?: unknown) =>
+  normalizeLearningNodes(value, existing);
 
-// GET /api/admin/paths - Get all paths
-export const getAllPaths = async (req: Request, res: Response) => {
+export const getAllPaths = async (_req: Request, res: Response) => {
   try {
-    const paths = await prisma.path.findMany({
-      include: {
-        role: true,
-      },
-    });
-    res.json(paths);
+    const paths = await prisma.path.findMany({ include: { role: true } });
+    res.json(paths.map((path) => ({
+      ...path,
+      technologiesJson: normalizePathNodes(path.technologiesJson),
+    })));
   } catch (error) {
     console.error("Error fetching paths:", error);
-    res.status(500).json({ message: 'Error fetching paths' });
+    sendError(res, 500, "Error fetching paths.", "PATH_FETCH_FAILED");
   }
-}; 
+};
 
-// GET /api/admin/paths/:id - Get a single path by ID
 export const getPathById = async (req: Request, res: Response) => {
-  const { id } = req.params;
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!id) return sendError(res, 400, "Invalid path ID.", "INVALID_PATH_ID");
   try {
-    if (typeof id !== 'string') {
-      return res.status(400).json({ message: 'Invalid path ID.' });
-    }
-    const path = await prisma.path.findUnique({
-      where: { id },
-      include: {
-        role: true,
-      },
-    });
-    if (!path) {
-      return res.status(404).json({ message: `Path with ID ${id} not found.` });
-    }
-    res.json(path);
+    const path = await prisma.path.findUnique({ where: { id }, include: { role: true } });
+    if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
+    return res.json({ ...path, technologiesJson: normalizePathNodes(path.technologiesJson) });
   } catch (error) {
     console.error(`Error fetching path ${id}:`, error);
-    res.status(500).json({ message: `Error fetching path ${id}` });
+    return sendError(res, 500, "Error fetching path.", "PATH_FETCH_FAILED");
   }
 };
 
-// GET /api/admin/paths/title/:title - Get a single path by title
 export const getPathByTitle = async (req: Request, res: Response) => {
-  const { title } = req.params;
+  const title = typeof req.params.title === "string" ? decodeURIComponent(req.params.title) : "";
+  if (!title) return sendError(res, 400, "Path title must be provided.", "INVALID_PATH_TITLE");
   try {
-    if (!title) {
-      return res.status(400).json({ message: 'Path title must be provided.' });
-    }
-    // Ensure title is a string, as req.params can sometimes be an array.
-    if (Array.isArray(title)) {
-      return res.status(400).json({ message: 'Invalid path title format.' });
-    }
-    const path = await prisma.path.findFirst({
-      where: { title: decodeURIComponent(title) },
-    });
-    if (!path) {
-      return res.status(404).json({ message: `Path with title "${title}" not found.` });
-    }
-    res.json(path);
+    const path = await prisma.path.findFirst({ where: { title } });
+    if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
+    return res.json({ ...path, technologiesJson: normalizePathNodes(path.technologiesJson) });
   } catch (error) {
     console.error(`Error fetching path by title ${title}:`, error);
-    res.status(500).json({ message: `Error fetching path by title ${title}` });
+    return sendError(res, 500, "Error fetching path.", "PATH_FETCH_FAILED");
   }
 };
 
-// POST /api/admin/paths - Create a new path
 export const createPath = async (req: Request, res: Response) => {
-  const { title, description, complexity, salary, employers, roleId, technologiesJson} = req.body;
-
-  if (!title || !description || !complexity || !salary || !roleId || !technologiesJson) {
-    return res.status(400).json({ message: 'All required fields must be provided.' });
+  const { title, description, complexity, salary, employers, fresherDemand, roleId, technologiesJson } = req.body;
+  if (!title || !description || !complexity || !salary || !roleId || !Array.isArray(technologiesJson)) {
+    return sendError(res, 400, "All required path fields must be provided.", "INVALID_PATH");
   }
-
-  if (technologiesJson === null) {
-    return res.status(400).json({ message: 'Invalid JSON format for technologies.' });
+  if (fresherDemand !== undefined && (!Number.isInteger(Number(fresherDemand)) || Number(fresherDemand) < 0 || Number(fresherDemand) > 100)) {
+    return sendError(res, 400, "Fresher demand must be a whole number from 0 to 100.", "INVALID_FRESHER_DEMAND");
   }
-
   try {
-    const newPath = await prisma.path.create({
-      data: { title, description, complexity, salary, employers, roleId, technologiesJson },
+    const nodes = normalizePathNodes(technologiesJson);
+    const pathData: Prisma.PathUncheckedCreateInput = {
+      title: String(title).trim(),
+      description: String(description).trim(),
+      complexity: String(complexity).trim(),
+      salary: String(salary).trim(),
+      employers: Array.isArray(employers) ? employers.map(String) : [],
+      roleId: String(roleId),
+      technologiesJson: inputJson(nodes),
+      ...(fresherDemand === undefined ? {} : { fresherDemand: Number(fresherDemand) }),
+    };
+    const path = await prisma.path.create({
+      data: pathData,
     });
-    res.status(201).json(newPath);
-  } catch (error: any) {
+    return res.status(201).json(path);
+  } catch (error: unknown) {
+    if (error instanceof LearningNodeValidationError) {
+      return sendError(res, 422, error.message, "INVALID_LEARNING_NODES");
+    }
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      return sendError(res, 409, "A path with this title already exists for the role.", "PATH_TITLE_CONFLICT");
+    }
     console.error("Error creating path:", error);
-    if (error.code === 'P2002') { // Unique constraint violation
-      return res.status(409).json({ message: `A path with the title "${title}" already exists for this role.` });
-    }
-    res.status(500).json({ message: 'Error creating path' });
+    return sendError(res, 500, "Error creating path.", "PATH_CREATE_FAILED");
   }
 };
 
-// PUT /api/admin/paths/:id - Update a path
 export const updatePath = async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { title, description, complexity, salary, employers, roleId, technologiesJson } = req.body;
-
-  if (typeof id !== 'string') {
-    return res.status(400).json({ message: 'Invalid path ID.' });
-  }
-
-  if (technologiesJson === null) { // Only validate if provided
-    return res.status(400).json({ message: 'Invalid JSON format for technologies.' });
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!id) return sendError(res, 400, "Invalid path ID.", "INVALID_PATH_ID");
+  if (req.body.fresherDemand !== undefined && (!Number.isInteger(Number(req.body.fresherDemand)) || Number(req.body.fresherDemand) < 0 || Number(req.body.fresherDemand) > 100)) {
+    return sendError(res, 400, "Fresher demand must be a whole number from 0 to 100.", "INVALID_FRESHER_DEMAND");
   }
 
   try {
-    const updatedPath = await prisma.path.update({
+    const existingPath = await prisma.path.findUnique({
       where: { id },
-      data: { title, description, complexity, salary, employers, roleId, technologiesJson },
+      include: {
+        resourceAssessments: true,
+        userPaths: { select: { id: true } },
+      },
     });
-    res.json(updatedPath);
-  } catch (error: any) {
+    if (!existingPath) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
+
+    const nodes = req.body.technologiesJson === undefined
+      ? normalizePathNodes(existingPath.technologiesJson)
+      : normalizePathNodes(req.body.technologiesJson, existingPath.technologiesJson);
+    const previousNodes = normalizePathNodes(existingPath.technologiesJson);
+    const removedNodeIds = previousNodes.filter((node) => !nodes.some((candidate) => candidate.id === node.id)).map((node) => node.id);
+    if (removedNodeIds.length) {
+      const progressCount = await prisma.userNodeProgress.count({ where: { nodeId: { in: removedNodeIds }, userPath: { pathId: id } } });
+      if (progressCount) {
+        return sendError(
+          res,
+          409,
+          "Nodes with learner progress cannot be removed. Keep the stable node and revise its content.",
+          "NODE_HAS_PROGRESS",
+          { nodeIds: removedNodeIds },
+        );
+      }
+    }
+
+    const updatedPath = await prisma.$transaction(async (tx) => {
+      const pathData: Prisma.PathUncheckedUpdateInput = {
+        ...(req.body.title === undefined ? {} : { title: String(req.body.title).trim() }),
+        ...(req.body.description === undefined ? {} : { description: String(req.body.description).trim() }),
+        ...(req.body.complexity === undefined ? {} : { complexity: String(req.body.complexity).trim() }),
+        ...(req.body.salary === undefined ? {} : { salary: String(req.body.salary).trim() }),
+        ...(Array.isArray(req.body.employers) ? { employers: req.body.employers.map(String) } : {}),
+        ...(req.body.roleId === undefined ? {} : { roleId: String(req.body.roleId) }),
+        ...(req.body.fresherDemand === undefined ? {} : { fresherDemand: Number(req.body.fresherDemand) }),
+        technologiesJson: inputJson(nodes),
+      };
+      const path = await tx.path.update({
+        where: { id },
+        data: pathData,
+      });
+
+      for (const userPath of existingPath.userPaths) {
+        await syncNodeProgress(tx, userPath.id, nodes);
+      }
+
+      for (const assessment of existingPath.resourceAssessments) {
+        const node = nodes.find((candidate) => candidate.id === assessment.nodeId);
+        const resource = node?.resources.find((candidate) => candidate.id === assessment.resourceId);
+        if (!node || !resource || resource.type !== "VIDEO") {
+          await tx.resourceAssessment.update({
+            where: { id: assessment.id },
+            data: { status: "ARCHIVED", publishedAt: null, publishedById: null },
+          });
+          await tx.assessmentAttempt.updateMany({
+            where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" },
+            data: { status: "INVALIDATED" },
+          });
+          continue;
+        }
+        const technologiesChanged = node.technologies.length !== assessment.nodeTechnologies.length
+          || node.technologies.some((technology, index) => technology !== assessment.nodeTechnologies[index]);
+        if (resource.url !== assessment.resourceUrlSnapshot || technologiesChanged) {
+          await tx.resourceAssessment.update({
+            where: { id: assessment.id },
+            data: {
+              resourceUrlSnapshot: resource.url,
+              nodeTechnologies: node.technologies,
+              status: "DRAFT",
+              publishedAt: null,
+              publishedById: null,
+              generationError: "The source URL or node technologies changed; transcript and bank review are required.",
+            },
+          });
+          await tx.assessmentAttempt.updateMany({
+            where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" },
+            data: { status: "INVALIDATED" },
+          });
+        }
+      }
+      return path;
+    });
+    return res.json({ ...updatedPath, technologiesJson: nodes });
+  } catch (error: unknown) {
+    if (error instanceof LearningNodeValidationError) {
+      return sendError(res, 422, error.message, "INVALID_LEARNING_NODES");
+    }
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      return sendError(res, 409, "A path with this title already exists for the role.", "PATH_TITLE_CONFLICT");
+    }
     console.error(`Error updating path ${id}:`, error);
-    if (error.code === 'P2025') { // Record to update not found
-      return res.status(404).json({ message: `Path with ID ${id} not found.` });
-    }
-    if (error.code === 'P2002') { // Unique constraint violation
-      return res.status(409).json({ message: `A path with the title "${title}" already exists for this role.` });
-    }
-    res.status(500).json({ message: 'Error updating path' });
+    return sendError(res, 500, "Error updating path.", "PATH_UPDATE_FAILED");
   }
 };
 
-// DELETE /api/admin/paths/:id - Delete a path
 export const deletePath = async (req: Request, res: Response) => {
-  const { id } = req.params;
-
-  if (typeof id !== 'string') {
-    return res.status(400).json({ message: 'Invalid path ID.' });
-  }
-
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!id) return sendError(res, 400, "Invalid path ID.", "INVALID_PATH_ID");
   try {
     await prisma.path.delete({ where: { id } });
-    res.status(204).send(); // No Content
-  } catch (error) {
+    return res.status(204).send();
+  } catch (error: unknown) {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2025") {
+      return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
+    }
     console.error(`Error deleting path ${id}:`, error);
-    res.status(500).json({ message: `Error deleting path ${id}` });
+    return sendError(res, 500, "Error deleting path.", "PATH_DELETE_FAILED");
   }
 };

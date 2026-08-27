@@ -4,12 +4,14 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "predev": "prisma generate",
+    "prebuild": "prisma generate",
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "ts-node-dev src/index.ts",
     "worker": "ts-node-dev src/worker.ts",
     "worker:start": "node dist/worker.js",
-    "test": "npm run build && node --test dist/services/peerService.test.js"
+    "test": "npm run build && node --test dist/services/peerService.test.js dist/services/transcriptParser.test.js dist/services/assessmentSelectionService.test.js dist/services/groqAssessmentService.test.js dist/services/assessmentIntegrityService.test.js"
   },
   "keywords": [],
   "author": "Vineeth",

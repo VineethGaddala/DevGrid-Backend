@@ -1,12 +1,26 @@
-export interface TechnologyResource {
+export type LearningResourceType = "VIDEO" | "ARTICLE" | "DOCUMENTATION";
+
+export interface LearningResource {
+  id: string;
   title: string;
   url: string;
-  type: "ARTICLE" | "VIDEO";
+  type: LearningResourceType;
+  isPrimary: boolean;
 }
 
-export interface PathTechnology {
+export interface LearningNode {
+  id: string;
   order: number;
-  name: string;
+  title: string;
   icon: string;
-  resources: TechnologyResource[];
+  technologies: string[];
+  resources: LearningResource[];
+}
+
+// Input-only compatibility shape for paths created before learning nodes existed.
+export interface LegacyPathTechnology {
+  order?: number;
+  name: string;
+  icon?: string;
+  resources?: Array<Partial<LearningResource> & { title?: string; url?: string; type?: string }>;
 }

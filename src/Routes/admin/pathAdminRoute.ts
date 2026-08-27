@@ -7,12 +7,15 @@ import {
   getPathByTitle,
   updatePath,
 } from '../../Controller/admin/pathAdminController';
+import { listPathAssessments, putTranscript } from '../../Controller/admin/assessmentAdminController';
 
 const router = Router();
 
 router.get('/', getAllPaths);
-router.get('/:id', getPathById);
 router.get('/title/:title', getPathByTitle);
+router.get('/:pathId/assessments', listPathAssessments);
+router.put('/:pathId/nodes/:nodeId/resources/:resourceId/transcript', putTranscript);
+router.get('/:id', getPathById);
 router.post('/', createPath);
 router.put('/:id', updatePath);
 router.delete('/:id', deletePath);

@@ -1,9 +1,11 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
 import { randomBytes } from 'crypto';
-import { UserState, ProgressStatus } from '../generated/prisma/client';
+import { UserState } from '../generated/prisma/client';
 import { generateAccessToken } from "../utils/tokenUtils";
 import { prisma } from "../lib/prisma";
+import { normalizeLearningNodes } from "../services/learningNodeService";
+import { syncNodeProgress } from "../services/nodeProgressService";
 
 export const selectRole = async (req: Request, res: Response) => {
     const { pathId } = req.body;
@@ -30,19 +32,9 @@ export const selectRole = async (req: Request, res: Response) => {
             return res.status(404).json({ message: 'Learning path not found.' });
         }
 
-        const technologies = Array.isArray(path.technologiesJson)
-            ? path.technologiesJson.filter((technology): technology is { name: string; order?: number } =>
-                Boolean(
-                    technology
-                    && typeof technology === 'object'
-                    && 'name' in technology
-                    && typeof technology.name === 'string'
-                    && technology.name.trim(),
-                ),
-            )
-            : [];
-        if (!technologies.length) {
-            return res.status(400).json({ message: 'This learning path does not contain any technologies yet.' });
+        const nodes = normalizeLearningNodes(path.technologiesJson);
+        if (!nodes.length) {
+            return res.status(400).json({ message: 'This learning path does not contain any learning nodes yet.' });
         }
 
         await prisma.$transaction(async (tx) => {
@@ -80,25 +72,7 @@ export const selectRole = async (req: Request, res: Response) => {
                     select: { id: true, updatedAt: true },
                 });
 
-            const progressCount = existingUserPath
-                ? await tx.userTechnologyProgress.count({ where: { userPathId: selectedUserPath.id } })
-                : 0;
-
-            if (!existingUserPath || progressCount === 0) {
-                for (let i = 0; i < technologies.length; i++) {
-                    const tech = technologies[i];
-                    if (!tech) continue;
-                    const order = typeof tech.order === 'number' ? tech.order : i;
-                    await tx.userTechnologyProgress.create({
-                        data: {
-                            userPathId: selectedUserPath.id,
-                            technologyName: tech.name,
-                            order,
-                            status: i === 0 ? ProgressStatus.ACTIVE : ProgressStatus.LOCKED,
-                        },
-                    });
-                }
-            }
+            await syncNodeProgress(tx, selectedUserPath.id, nodes);
 
             if (previousActivePath && previousActivePath.pathId !== path.id) {
                 await tx.competitionActivity.create({

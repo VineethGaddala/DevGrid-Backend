@@ -55,7 +55,7 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
       userPaths: [{
         isActive: true,
         path: { id: "mern", title: "MERN" },
-        technologies: [{ status: "COMPLETED", completedAt: new Date() }, { status: "ACTIVE", completedAt: null }],
+        nodes: [{ status: "COMPLETED", completedAt: new Date() }, { status: "ACTIVE", completedAt: null }],
       }],
     },
     {
@@ -65,7 +65,7 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
         {
           isActive: false,
           path: { id: "java", title: "Java Spring" },
-          technologies: [
+          nodes: [
             { status: "COMPLETED", completedAt: new Date("2026-08-17T00:00:00.000Z") },
             { status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") },
           ],
@@ -73,7 +73,7 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
         {
           isActive: true,
           path: { id: "python", title: "Python" },
-          technologies: [{ status: "ACTIVE", completedAt: null }],
+          nodes: [{ status: "ACTIVE", completedAt: null }],
         },
       ],
     },

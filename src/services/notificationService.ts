@@ -4,6 +4,8 @@ import webpush from "web-push";
 import { NotificationType, Prisma } from "../generated/prisma/client";
 import { DatabaseClient, prisma } from "../lib/prisma";
 import type { NotificationInput } from "../types/notification";
+import { processAssessmentGeneration } from "./assessmentGenerationService";
+import { GroqRequestError } from "./groqAssessmentService";
 
 class QuietHoursDelay extends Error {}
 
@@ -37,12 +39,10 @@ const notificationCategoryEnabled = (
   preference: {
     cheersPush: boolean;
     milestonesPush: boolean;
-    digestPush: boolean;
   },
 ) => {
   if (type === "CHEER") return preference.cheersPush;
-  if (type === "MILESTONE") return preference.milestonesPush;
-  return preference.digestPush;
+  return preference.milestonesPush;
 };
 
 const localMinuteOfDay = (date: Date, timezone: string) => {
@@ -104,7 +104,6 @@ export const deliverPushNotification = async (notificationId: string) => {
               pushEnabled: true,
               cheersPush: true,
               milestonesPush: true,
-              digestPush: true,
               quietHoursStart: true,
               quietHoursEnd: true,
               timezone: true,
@@ -178,40 +177,14 @@ const parsePayload = (payload: Prisma.JsonValue) =>
     ? (payload as Record<string, Prisma.JsonValue>)
     : {};
 
-const handleWeeklyDigest = async (userId: string) => {
-  const activePath = await prisma.userPath.findFirst({
-    where: { userId, isActive: true },
-    select: {
-      technologies: { select: { status: true } },
-      path: { select: { title: true } },
-    },
-  });
-  if (!activePath) return;
-
-  const completed = activePath.technologies.filter((technology) => technology.status === "COMPLETED").length;
-  const total = activePath.technologies.length;
-  const percentage = total ? Math.round((completed / total) * 100) : 0;
-
-  await prisma.$transaction(async (tx) => {
-    await createNotificationWithOutbox(tx, {
-      userId,
-      type: "WEEKLY_DIGEST",
-      title: "Your weekly DevGrid progress",
-      body: `You are ${percentage}% through ${activePath.path.title}. Visit your peers to keep the momentum going.`,
-      targetUrl: "/peers",
-      data: { percentage, completed, total },
-    });
-  });
-};
-
 const handleOutboxJob = async (type: string, payload: Prisma.JsonValue) => {
   const parsed = parsePayload(payload);
   if (type === "PUSH_NOTIFICATION" && typeof parsed.notificationId === "string") {
     await deliverPushNotification(parsed.notificationId);
     return;
   }
-  if (type === "WEEKLY_DIGEST" && typeof parsed.userId === "string") {
-    await handleWeeklyDigest(parsed.userId);
+  if (type === "ASSESSMENT_GENERATION") {
+    await processAssessmentGeneration(parsed);
     return;
   }
   throw new Error(`Unsupported outbox job type: ${type}`);
@@ -271,6 +244,26 @@ export const processOutboxBatch = async () => {
         });
         continue;
       }
+      if (error instanceof GroqRequestError && error.retryable) {
+        const attempts = job.attempts + 1;
+        const failed = attempts >= job.maxAttempts;
+        await prisma.outboxJob.update({
+          where: { id: job.id },
+          data: {
+            status: failed ? "FAILED" : "PENDING",
+            availableAt: new Date(Date.now() + (error.retryAfterMs ?? Math.min(60, 2 ** attempts) * 60 * 1000)),
+            lockedAt: null, lockedBy: null, lastError: error.message.slice(0, 1000),
+          },
+        });
+        if (failed && job.type === "ASSESSMENT_GENERATION") {
+          const parsed = parsePayload(job.payload);
+          if (typeof parsed.assessmentId === "string") await prisma.resourceAssessment.updateMany({
+            where: { id: parsed.assessmentId, status: { in: ["GENERATION_QUEUED", "GENERATING"] } },
+            data: { status: "FAILED", generationError: "Groq remained unavailable after all retry attempts." },
+          });
+        }
+        continue;
+      }
       const attempts = job.attempts + 1;
       const failed = attempts >= job.maxAttempts;
       const message = error instanceof Error ? error.message : "Unknown worker error";
@@ -285,58 +278,5 @@ export const processOutboxBatch = async () => {
         },
       });
     }
-  }
-};
-
-const getIsoWeekKey = (date: Date) => {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-  const day = target.getUTCDay() || 7;
-  target.setUTCDate(target.getUTCDate() + 4 - day);
-  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((target.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
-  return `${target.getUTCFullYear()}-${String(week).padStart(2, "0")}`;
-};
-
-export const enqueueWeeklyDigests = async () => {
-  const learners = await prisma.userPath.findMany({
-    where: { isActive: true, user: { role: "STUDENT", isActive: true } },
-    distinct: ["userId"],
-    select: {
-      userId: true,
-      user: {
-        select: {
-          notificationPreference: { select: { timezone: true } },
-        },
-      },
-    },
-  });
-  const now = new Date();
-
-  for (const learner of learners) {
-    const preference = learner.user.notificationPreference;
-    const timezone = preference?.timezone ?? "UTC";
-    try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: timezone,
-        weekday: "short",
-        hour: "2-digit",
-        hourCycle: "h23",
-      }).formatToParts(now);
-      const weekday = parts.find((part) => part.type === "weekday")?.value;
-      const hour = Number(parts.find((part) => part.type === "hour")?.value ?? -1);
-      if (weekday !== "Mon" || hour !== 9) continue;
-    } catch {
-      continue;
-    }
-
-    await prisma.outboxJob.upsert({
-      where: { dedupeKey: `weekly-digest:${getIsoWeekKey(now)}:${learner.userId}` },
-      update: {},
-      create: {
-        type: "WEEKLY_DIGEST",
-        payload: { userId: learner.userId },
-        dedupeKey: `weekly-digest:${getIsoWeekKey(now)}:${learner.userId}`,
-      },
-    });
   }
 };

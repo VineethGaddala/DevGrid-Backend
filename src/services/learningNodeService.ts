@@ -1,0 +1,133 @@
+import { randomUUID } from "crypto";
+import type {
+  LearningNode,
+  LearningResource,
+  LearningResourceType,
+} from "../types/learningPath";
+
+export class LearningNodeValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LearningNodeValidationError";
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+
+export const normalizeTechnologyNames = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.flatMap((candidate) => text(candidate).split(",")).map((technology) => technology.trim()).filter(Boolean))];
+};
+
+const resourceTypes = new Set<LearningResourceType>(["VIDEO", "ARTICLE", "DOCUMENTATION"]);
+
+const normalizeResources = (
+  value: unknown,
+  existing: LearningResource[] = [],
+): LearningResource[] => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new LearningNodeValidationError("Node resources must be an array.");
+
+  const resources = value.map((candidate, index) => {
+    if (!isRecord(candidate)) {
+      throw new LearningNodeValidationError(`Resource ${index + 1} must be an object.`);
+    }
+    const title = text(candidate.title);
+    const url = text(candidate.url);
+    const rawType = text(candidate.type).toUpperCase();
+    if (!title || !url || !resourceTypes.has(rawType as LearningResourceType)) {
+      throw new LearningNodeValidationError(`Resource ${index + 1} requires a title, URL, and supported type.`);
+    }
+    const matchingResource = existing.find((resource) =>
+      resource.id === text(candidate.id)
+      || (resource.url === url && resource.title === title),
+    );
+    return {
+      id: text(candidate.id) || matchingResource?.id || randomUUID(),
+      title,
+      url,
+      type: rawType as LearningResourceType,
+      isPrimary: candidate.isPrimary === true,
+    };
+  });
+
+  const videos = resources.filter((resource) => resource.type === "VIDEO");
+  const primaryVideos = videos.filter((resource) => resource.isPrimary);
+  if (primaryVideos.length > 1) {
+    throw new LearningNodeValidationError("A node can have only one primary video.");
+  }
+  if (videos.length && !primaryVideos.length) {
+    const legacyPrimary = videos.find((resource) => resource.title.toLowerCase() === "primary") ?? videos[0];
+    if (legacyPrimary) legacyPrimary.isPrimary = true;
+  }
+  for (const resource of resources) {
+    if (resource.type !== "VIDEO") resource.isPrimary = false;
+  }
+  return resources;
+};
+
+export const normalizeLearningNodes = (
+  value: unknown,
+  existingValue?: unknown,
+): LearningNode[] => {
+  if (!Array.isArray(value)) throw new LearningNodeValidationError("Learning nodes must be an array.");
+  const existingNodes = Array.isArray(existingValue)
+    ? existingValue.filter(isRecord).map((node) => ({
+        id: text(node.id),
+        order: typeof node.order === "number" ? node.order : 0,
+        title: text(node.title) || text(node.name),
+        icon: text(node.icon),
+        technologies: Array.isArray(node.technologies)
+          ? normalizeTechnologyNames(node.technologies)
+          : [text(node.name)].filter(Boolean),
+        resources: normalizeResources(node.resources),
+      }))
+    : [];
+
+  const nodes = value.map((candidate, index) => {
+    if (!isRecord(candidate)) throw new LearningNodeValidationError(`Node ${index + 1} must be an object.`);
+    const title = text(candidate.title) || text(candidate.name);
+    const rawTechnologies = Array.isArray(candidate.technologies)
+      ? candidate.technologies
+      : [candidate.name];
+    const technologies = normalizeTechnologyNames(rawTechnologies);
+    if (!title || !technologies.length) {
+      throw new LearningNodeValidationError(`Node ${index + 1} requires a title and at least one technology.`);
+    }
+    const requestedOrder = Number.isInteger(candidate.order) ? candidate.order as number : index + 1;
+    const matchingNode = existingNodes.find((node) =>
+      node.id === text(candidate.id)
+      || (node.title.toLowerCase() === title.toLowerCase() && node.order === requestedOrder),
+    );
+    return {
+      id: text(candidate.id) || matchingNode?.id || randomUUID(),
+      order: requestedOrder,
+      title,
+      icon: text(candidate.icon) || "school",
+      technologies,
+      resources: normalizeResources(candidate.resources, matchingNode?.resources),
+    };
+  }).sort((left, right) => left.order - right.order);
+
+  const allNodeIds = nodes.map((node) => node.id);
+  const allResourceIds = nodes.flatMap((node) => node.resources.map((resource) => resource.id));
+  if (new Set(allNodeIds).size !== allNodeIds.length) {
+    throw new LearningNodeValidationError("Node IDs must be unique within a path.");
+  }
+  if (new Set(allResourceIds).size !== allResourceIds.length) {
+    throw new LearningNodeValidationError("Resource IDs must be unique within a path.");
+  }
+  if (new Set(nodes.map((node) => node.order)).size !== nodes.length) {
+    throw new LearningNodeValidationError("Node order values must be unique within a path.");
+  }
+  return nodes;
+};
+
+export const findLearningNode = (value: unknown, nodeId: string) =>
+  normalizeLearningNodes(value).find((node) => node.id === nodeId) ?? null;
+
+export const findLearningResource = (node: LearningNode, resourceId: string) =>
+  node.resources.find((resource) => resource.id === resourceId) ?? null;

@@ -3,7 +3,7 @@ import type {
   StudentProfile,
   User,
   UserPath,
-  UserTechnologyProgress,
+  UserNodeProgress,
 } from "../generated/prisma/client";
 
 export type PeerProfile = Pick<
@@ -16,7 +16,7 @@ export type RolePeerUser = Pick<User, "id"> & {
   userPaths: Array<
     Pick<UserPath, "isActive"> & {
       path: Pick<Path, "id" | "title">;
-      technologies: Array<Pick<UserTechnologyProgress, "status" | "completedAt">>;
+      nodes: Array<Pick<UserNodeProgress, "status" | "completedAt">>;
     }
   >;
 };
