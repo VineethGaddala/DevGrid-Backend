@@ -29,21 +29,23 @@ export const generateRefreshToken = (user: Pick<TokenUser, 'id'>, sessionId: str
 };
 
 export const sendRefreshToken = (res: Response, token: string) => {
+  const isProduction = process.env.NODE_ENV === 'production';
   res.cookie('jid', token, {
     httpOnly: true, 
-    secure: process.env.NODE_ENV === 'production', // Only send over HTTPS in production
-    sameSite: 'strict', // Helps mitigate CSRF attacks
-    path: '/api/auth/refresh', 
+    secure: isProduction,
+    sameSite: isProduction ? 'none' : 'lax',
+    path: '/', 
     maxAge: REFRESH_TOKEN_EXPIRATION_DAYS * 24 * 60 * 60 * 1000,
   });
 };
 
 export const clearRefreshToken = (res: Response) => {
+  const isProduction = process.env.NODE_ENV === 'production';
   res.cookie("jid", "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/api/auth/refresh",
-    expires: new Date(0), // Expire the cookie immediately
+    secure: isProduction,
+    sameSite: isProduction ? 'none' : 'lax',
+    path: "/",
+    expires: new Date(0), 
   });
 };
