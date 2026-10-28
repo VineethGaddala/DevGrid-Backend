@@ -12,11 +12,14 @@ export class LearningNodeValidationError extends Error {
   }
 }
 
+// Narrow unknown input to a plain object before reading its fields.
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+// Treat non-string values as missing and trim whitespace from supplied text.
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
+// Accept comma-separated technology names and remove blanks and duplicates.
 export const normalizeTechnologyNames = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.flatMap((candidate) => text(candidate).split(",")).map((technology) => technology.trim()).filter(Boolean))];
@@ -24,6 +27,7 @@ export const normalizeTechnologyNames = (value: unknown): string[] => {
 
 const resourceTypes = new Set<LearningResourceType>(["VIDEO", "ARTICLE", "DOCUMENTATION"]);
 
+// Validate resources and preserve their IDs when matching previously saved data.
 const normalizeResources = (
   value: unknown,
   existing: LearningResource[] = [],
@@ -60,6 +64,7 @@ const normalizeResources = (
     throw new LearningNodeValidationError("A node can have only one primary video.");
   }
   if (videos.length && !primaryVideos.length) {
+    // Keep legacy "primary" titles working; otherwise use the first video.
     const legacyPrimary = videos.find((resource) => resource.title.toLowerCase() === "primary") ?? videos[0];
     if (legacyPrimary) legacyPrimary.isPrimary = true;
   }
@@ -74,6 +79,7 @@ export const normalizeLearningNodes = (
   existingValue?: unknown,
 ): LearningNode[] => {
   if (!Array.isArray(value)) throw new LearningNodeValidationError("Learning nodes must be an array.");
+  // Existing nodes are used only to retain IDs during edits; old data may use `name`.
   const existingNodes = Array.isArray(existingValue)
     ? existingValue.filter(isRecord).map((node) => ({
         id: text(node.id),
@@ -98,6 +104,8 @@ export const normalizeLearningNodes = (
       throw new LearningNodeValidationError(`Node ${index + 1} requires a title and at least one technology.`);
     }
     const requestedOrder = Number.isInteger(candidate.order) ? candidate.order as number : index + 1;
+    // Match by ID first, then by title and order to preserve IDs for older clients
+    // that submit edited nodes without including their IDs.
     const matchingNode = existingNodes.find((node) =>
       node.id === text(candidate.id)
       || (node.title.toLowerCase() === title.toLowerCase() && node.order === requestedOrder),
@@ -112,6 +120,8 @@ export const normalizeLearningNodes = (
     };
   }).sort((left, right) => left.order - right.order);
 
+  // IDs and order values must be unambiguous within a path; resource IDs are
+  // checked across all nodes because they are addressed at path scope.
   const allNodeIds = nodes.map((node) => node.id);
   const allResourceIds = nodes.flatMap((node) => node.resources.map((resource) => resource.id));
   if (new Set(allNodeIds).size !== allNodeIds.length) {
@@ -127,7 +137,9 @@ export const normalizeLearningNodes = (
 };
 
 export const findLearningNode = (value: unknown, nodeId: string) =>
+  // Normalize first so lookups also accept legacy node shapes and reject invalid data.
   normalizeLearningNodes(value).find((node) => node.id === nodeId) ?? null;
 
+// The node is expected to have already been normalized by the caller.
 export const findLearningResource = (node: LearningNode, resourceId: string) =>
   node.resources.find((resource) => resource.id === resourceId) ?? null;

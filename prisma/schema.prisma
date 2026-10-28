@@ -402,9 +402,6 @@ model NotificationPreference {
   pushEnabled     Boolean  @default(false)
   cheersPush      Boolean  @default(true)
   milestonesPush  Boolean  @default(true)
-  quietHoursStart Int?
-  quietHoursEnd   Int?
-  timezone        String   @default("UTC")
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

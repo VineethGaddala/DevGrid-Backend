@@ -196,9 +196,14 @@ export const processAssessmentGeneration = async (payload: Record<string, unknow
         const question: AssessmentQuestion = {
           id: randomUUID(), primaryTechnology: candidate.primaryTechnology,
           relatedTechnologies: candidate.relatedTechnologies.filter((technology) => technologies.includes(technology)),
-          difficulty: candidate.difficulty, type: candidate.type, prompt: candidate.prompt.trim(), codeSnippet: candidate.codeSnippet?.trim() || null,
-          options, correctOptionId: options[candidate.correctOptionIndex]!.id, explanation: candidate.explanation.trim(),
-          evidence: evidenceSections.map((section) => ({ sectionId: section.id, startMs: section.startMs, endMs: section.endMs })),
+          difficulty: candidate.difficulty,
+          type: candidate.type,
+          prompt: candidate.prompt.trim(),
+          codeSnippet: candidate.codeSnippet?.trim() || null,
+          options, correctOptionId: options[candidate.correctOptionIndex]!.id, 
+          explanation: candidate.explanation.trim(),
+          evidence: evidenceSections.map((section) => ({ sectionId: section.id, 
+          startMs: section.startMs, endMs: section.endMs })),
           aiValidation: {
             status: "PASSED", grounded: validation.grounded, answerCorrect: validation.answerCorrect,
             difficultyAppropriate: validation.difficultyAppropriate, technologyAppropriate: validation.technologyAppropriate,
@@ -240,3 +245,4 @@ export const processAssessmentGeneration = async (payload: Record<string, unknow
     await prisma.resourceAssessment.update({ where: { id: assessment.id }, data: { status: "FAILED", generationError: message.slice(0, 2000) } });
   }
 };
+

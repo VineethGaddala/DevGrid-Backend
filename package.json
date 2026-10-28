@@ -11,6 +11,7 @@
     "dev": "ts-node-dev src/index.ts",
     "worker": "ts-node-dev src/worker.ts",
     "worker:start": "node dist/worker.js",
+    "worker:once": "node dist/workerOnce.js",
     "test": "npm run build && node --test dist/services/peerService.test.js dist/services/transcriptParser.test.js dist/services/assessmentSelectionService.test.js dist/services/groqAssessmentService.test.js dist/services/assessmentIntegrityService.test.js"
   },
   "keywords": [],

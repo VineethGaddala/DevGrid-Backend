@@ -1,0 +1,11 @@
+learningNodeService — Start here: other services use it to find nodes and resources and normalize technology names.
+transcriptParser — A focused file with a clear input/output flow: transcript text becomes timestamped sections.
+questionBankService — Learn the question and bank validation rules; later assessment services rely on these.
+assessmentIntegrityService — A compact set of rules for interpreting assessment events and determining responses.
+assessmentSelectionService — Builds on question-bank rules to select questions for assessment stages.
+groqAssessmentService — Understand how question candidates are generated and validated before you study the workflow that calls it.
+assessmentGenerationService — The larger orchestration layer: it uses node lookup, question-bank validation, and Groq generation.
+notificationService — Understand notification and outbox processing; generation work is also connected to this background-processing path.
+nodeProgressService — Study progress synchronization, then see how controllers call it when paths or progress change.
+peerService — Combines user and path progress into peer data and records milestone activity; it also connects to notifications.
+sseHub — Finish with the live-update transport used by controllers to broadcast peer and assessment events.

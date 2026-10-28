@@ -125,7 +125,7 @@ The outbox table stores queued work transactionally with the domain change that 
 
 Current outbox work types are:
 
-- `PUSH_NOTIFICATION` - delivers an in-app notification to registered VAPID subscriptions while honoring push preferences and quiet hours.
+- `PUSH_NOTIFICATION` - delivers an in-app notification to registered VAPID subscriptions while honoring push preferences.
 - `ASSESSMENT_GENERATION` - calls Groq, validates generated questions, and updates the assessment bank incrementally.
 
 Weekly digest jobs are intentionally no longer supported.

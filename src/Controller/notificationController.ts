@@ -44,43 +44,17 @@ export const markNotificationRead = async (req: Request, res: Response) => {
   return res.json({ id, read: true });
 };
 
-const isValidTimezone = (timezone: string) => {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format();
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 export const updateNotificationPreferences = async (req: Request, res: Response) => {
   const userId = getUserId(req, res);
   if (!userId) return;
   const allowedBooleans = ["pushEnabled", "cheersPush", "milestonesPush"] as const;
-  const data: Record<string, boolean | number | string | null> = {};
+  const data: Record<string, boolean> = {};
 
   for (const key of allowedBooleans) {
     if (key in req.body) {
       if (typeof req.body[key] !== "boolean") return res.status(400).json({ message: `${key} must be boolean.` });
       data[key] = req.body[key];
     }
-  }
-
-  for (const key of ["quietHoursStart", "quietHoursEnd"] as const) {
-    if (key in req.body) {
-      const value = req.body[key];
-      if (value !== null && (!Number.isInteger(value) || value < 0 || value > 1439)) {
-        return res.status(400).json({ message: `${key} must be null or a minute from 0 to 1439.` });
-      }
-      data[key] = value;
-    }
-  }
-
-  if ("timezone" in req.body) {
-    if (typeof req.body.timezone !== "string" || !isValidTimezone(req.body.timezone)) {
-      return res.status(400).json({ message: "Invalid IANA timezone." });
-    }
-    data.timezone = req.body.timezone;
   }
 
   const preferences = await prisma.notificationPreference.upsert({

@@ -7,8 +7,6 @@ import type { NotificationInput } from "../types/notification";
 import { processAssessmentGeneration } from "./assessmentGenerationService";
 import { GroqRequestError } from "./groqAssessmentService";
 
-class QuietHoursDelay extends Error {}
-
 export const createNotificationWithOutbox = async (db: DatabaseClient, input: NotificationInput) => {
   const notification = await db.notification.create({
     data: {
@@ -45,35 +43,6 @@ const notificationCategoryEnabled = (
   return preference.milestonesPush;
 };
 
-const localMinuteOfDay = (date: Date, timezone: string) => {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: timezone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 0);
-  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
-  return hour * 60 + minute;
-};
-
-const isQuietTime = (
-  date: Date,
-  preference: { quietHoursStart: number | null; quietHoursEnd: number | null; timezone: string },
-) => {
-  if (preference.quietHoursStart === null || preference.quietHoursEnd === null) return false;
-  try {
-    const minute = localMinuteOfDay(date, preference.timezone);
-    if (preference.quietHoursStart === preference.quietHoursEnd) return false;
-    if (preference.quietHoursStart < preference.quietHoursEnd) {
-      return minute >= preference.quietHoursStart && minute < preference.quietHoursEnd;
-    }
-    return minute >= preference.quietHoursStart || minute < preference.quietHoursEnd;
-  } catch {
-    return false;
-  }
-};
-
 const configureWebPush = () => {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -104,9 +73,6 @@ export const deliverPushNotification = async (notificationId: string) => {
               pushEnabled: true,
               cheersPush: true,
               milestonesPush: true,
-              quietHoursStart: true,
-              quietHoursEnd: true,
-              timezone: true,
             },
           },
           pushSubscriptions: {
@@ -126,7 +92,6 @@ export const deliverPushNotification = async (notificationId: string) => {
   if (!notification || notification.pushedAt) return;
   const preference = notification.user.notificationPreference;
   if (!preference?.pushEnabled || !notificationCategoryEnabled(notification.type, preference)) return;
-  if (isQuietTime(new Date(), preference)) throw new QuietHoursDelay("Push delivery is inside quiet hours.");
   if (!configureWebPush()) return;
 
   const payload = JSON.stringify({
@@ -190,7 +155,7 @@ const handleOutboxJob = async (type: string, payload: Prisma.JsonValue) => {
   throw new Error(`Unsupported outbox job type: ${type}`);
 };
 
-export const processOutboxBatch = async () => {
+export const processOutboxBatch = async (batchSize = 20) => {
   const staleLock = new Date(Date.now() - 5 * 60 * 1000);
   await prisma.outboxJob.updateMany({
     where: { status: "PROCESSING", lockedAt: { lt: staleLock } },
@@ -200,7 +165,7 @@ export const processOutboxBatch = async () => {
   const jobs = await prisma.outboxJob.findMany({
     where: { status: "PENDING", availableAt: { lte: new Date() } },
     orderBy: { createdAt: "asc" },
-    take: 20,
+    take: Math.max(1, Math.trunc(batchSize)),
     select: {
       id: true,
       type: true,
@@ -230,20 +195,6 @@ export const processOutboxBatch = async () => {
         data: { status: "COMPLETED", processedAt: new Date(), lockedAt: null, lockedBy: null },
       });
     } catch (error: unknown) {
-      if (error instanceof QuietHoursDelay) {
-        await prisma.outboxJob.update({
-          where: { id: job.id },
-          data: {
-            status: "PENDING",
-            attempts: job.attempts,
-            availableAt: new Date(Date.now() + 60 * 60 * 1000),
-            lockedAt: null,
-            lockedBy: null,
-            lastError: null,
-          },
-        });
-        continue;
-      }
       if (error instanceof GroqRequestError && error.retryable) {
         const attempts = job.attempts + 1;
         const failed = attempts >= job.maxAttempts;
