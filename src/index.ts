@@ -12,9 +12,26 @@ import notificationRouter from './Routes/notificationRoute'
 import pushRouter from './Routes/pushRoute'
 import assessmentRouter from './Routes/assessmentRoute'
 import assessmentStageAttemptRouter from './Routes/assessmentStageAttemptRoute'
+import { verifyAccessToken } from './middlewares/authMiddleware'
+import { adminAuth } from './middlewares/adminAuthMiddleware'
+import { processOutboxBatch } from './services/notificationService'
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const OUTBOX_INTERVAL_MS = 2 * 60 * 1000;
+let outboxRunInProgress = false;
+
+const runOutboxOnce = async () => {
+  if (outboxRunInProgress) return false;
+
+  outboxRunInProgress = true;
+  try {
+    await processOutboxBatch(1);
+    return true;
+  } finally {
+    outboxRunInProgress = false;
+  }
+};
 
 const allowedOrigins = [
   'http://localhost:5173',
@@ -40,6 +57,17 @@ app.use(
 
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser()); 
+
+app.post('/admin/outbox/process', verifyAccessToken, adminAuth, async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const started = await runOutboxOnce();
+    res.status(started ? 200 : 409).json({
+      message: started ? 'Outbox job processing completed.' : 'Outbox job processing is already in progress.',
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Connect auth routes
 app.use('/auth', authRoute);
@@ -67,4 +95,9 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 app.listen(PORT, () => {
   console.log(`Server is operating live on: http://localhost:${PORT}`);
+  setInterval(() => {
+    void runOutboxOnce().catch((error) => {
+      console.error('Scheduled outbox run failed:', error);
+    });
+  }, OUTBOX_INTERVAL_MS);
 });

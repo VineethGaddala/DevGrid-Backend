@@ -5,7 +5,7 @@ type PeerStream = {
   id: string;
   userId: string;
   roleId: string;
-  response: Response;
+  response: Response; 
 };
 
 const streams = new Map<string, PeerStream>();
@@ -53,3 +53,4 @@ export const broadcastToUser = (userId: string, event: string, data: unknown) =>
     if (stream.userId === userId) writeEvent(stream, event, data);
   }
 };
+

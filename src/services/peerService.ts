@@ -197,14 +197,15 @@ export const recordProgressPeerEffects = async (
     },
   });
   const actorName = presentPeerUser(actor).displayName;
-  const learnerNotification = await createNotificationWithOutbox(tx, {
-    userId: context.activePath.userId,
-    type: "MILESTONE",
-    title: `Congratulations! You have completed ${technologyName}.`,
-    body: `You reached a new technology milestone in ${context.activePath.path.title}.`,
-    targetUrl: "/peers",
-    data: { activityId: activity.id, technologyName, percentAfter, isPersonal: true },
-  });
+  // --- web push notifications are disabled for self-contained peer communities, so we don't send a notification to the learner themselves
+  // const learnerNotification = await createNotificationWithOutbox(tx, {
+  //   userId: context.activePath.userId,
+  //   type: "MILESTONE",
+  //   title: `Congratulations! You have completed ${technologyName}.`,
+  //   body: `You reached a new technology milestone in ${context.activePath.path.title}.`,
+  //   targetUrl: "/peers",
+  //   data: { activityId: activity.id, technologyName, percentAfter, isPersonal: true },
+  // });
   const peerPaths = await tx.userPath.findMany({
     where: {
       isActive: true,
@@ -222,7 +223,7 @@ export const recordProgressPeerEffects = async (
       userId: peer.userId,
       type: "MILESTONE",
       title: `${actorName} completed ${technologyName}`,
-      body: `A learner in your role community completed a new technology milestone in ${context.activePath.path.title}.`,
+      body: `A learner in your community has completed a milestone in ${context.activePath.path.title}.`,
       targetUrl: "/peers",
       data: { activityId: activity.id, technologyName, percentAfter },
     });
@@ -234,7 +235,7 @@ export const recordProgressPeerEffects = async (
     percentAfter,
     milestone: technologyName,
     becameAlumni: percentAfter === 100,
-    learnerNotificationId: learnerNotification.id,
+    // learnerNotificationId: learnerNotification.id,
     peerNotifications,
   };
 };
