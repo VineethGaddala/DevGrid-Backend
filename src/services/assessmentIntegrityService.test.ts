@@ -1,6 +1,6 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { describe, expect, it } from "vitest";
 import {
+  ASSESSMENT_INTEGRITY_EVENT_TYPES,
   countsAsIntegrityViolation,
   integrityActionForCount,
   integrityRetryAvailableAt,
@@ -8,29 +8,82 @@ import {
   protectedModeSupported,
 } from "./assessmentIntegrityService";
 
-test("focus interruptions count while copy deterrents are audit-only", () => {
-  assert.equal(countsAsIntegrityViolation("FULLSCREEN_EXIT"), true);
-  assert.equal(countsAsIntegrityViolation("ASSESSMENT_EXIT"), true);
-  assert.equal(countsAsIntegrityViolation("COPY_ATTEMPT"), false);
-  assert.equal(integrityActionForCount(1, true), "WARN");
-  assert.equal(integrityActionForCount(2, true), "STAGE_FAILED");
-  assert.equal(integrityActionForCount(1, false), "RECORDED");
-});
+describe("assessmentIntegrityService", () => {
+  describe("isAssessmentIntegrityEventName", () => {
+    it("accepts every supported event type", () => {
+      for (const eventType of ASSESSMENT_INTEGRITY_EVENT_TYPES) {
+        expect(isAssessmentIntegrityEventName(eventType)).toBe(true);
+      }
+    });
 
-test("protected-mode capability contract is strict", () => {
-  assert.equal(protectedModeSupported({
-    integrityModeAccepted: true,
-    clientCapabilities: { desktop: true, fullscreen: true, visibilityApi: true },
-  }), true);
-  assert.equal(protectedModeSupported({
-    integrityModeAccepted: true,
-    clientCapabilities: { desktop: false, fullscreen: true, visibilityApi: true },
-  }), false);
-  assert.equal(isAssessmentIntegrityEventName("PAGE_HIDDEN"), true);
-  assert.equal(isAssessmentIntegrityEventName("UNKNOWN"), false);
-});
+    it.each(["UNKNOWN", "", null, undefined, 42, {}])(
+      "rejects invalid event values (%s)",
+      (value) => {
+        expect(isAssessmentIntegrityEventName(value)).toBe(false);
+      },
+    );
+  });
 
-test("integrity cooldown lasts fifteen minutes", () => {
-  const failedAt = new Date("2026-08-26T10:00:00.000Z");
-  assert.equal(integrityRetryAvailableAt(failedAt).toISOString(), "2026-08-26T10:15:00.000Z");
+  describe("countsAsIntegrityViolation", () => {
+    it.each(["FULLSCREEN_EXIT", "PAGE_HIDDEN", "WINDOW_BLUR", "ASSESSMENT_EXIT"] as const)(
+      "%s counts as an integrity violation",
+      (eventType) => {
+        expect(countsAsIntegrityViolation(eventType)).toBe(true);
+      },
+    );
+
+    it.each(["COPY_ATTEMPT", "CONTEXT_MENU_ATTEMPT", "BLOCKED_SHORTCUT"] as const)(
+      "%s is recorded without counting as a violation",
+      (eventType) => {
+        expect(countsAsIntegrityViolation(eventType)).toBe(false);
+      },
+    );
+  });
+
+  describe("integrityActionForCount", () => {
+    it("records non-counted events without a warning", () => {
+      expect(integrityActionForCount(0, false)).toBe("RECORDED");
+      expect(integrityActionForCount(5, false)).toBe("RECORDED");
+    });
+
+    it("warns for the first counted violation", () => {
+      expect(integrityActionForCount(1, true)).toBe("WARN");
+    });
+
+    it.each([2, 3, 10])("fails the stage at violation count %i", (count) => {
+      expect(integrityActionForCount(count, true)).toBe("STAGE_FAILED");
+    });
+  });
+
+  describe("integrityRetryAvailableAt", () => {
+    it("sets the retry time fifteen minutes after failure", () => {
+      const failedAt = new Date("2026-08-26T10:00:00.000Z");
+
+      expect(integrityRetryAvailableAt(failedAt)).toEqual(
+        new Date("2026-08-26T10:15:00.000Z"),
+      );
+    });
+  });
+
+  describe("protectedModeSupported", () => {
+    it("accepts a user who agreed and has all required capabilities", () => {
+      expect(protectedModeSupported({
+        integrityModeAccepted: true,
+        clientCapabilities: { desktop: true, fullscreen: true, visibilityApi: true },
+      })).toBe(true);
+    });
+
+    it.each([
+      {},
+      null,
+      "invalid",
+      { integrityModeAccepted: false, clientCapabilities: { desktop: true, fullscreen: true, visibilityApi: true } },
+      { integrityModeAccepted: true, clientCapabilities: { desktop: false, fullscreen: true, visibilityApi: true } },
+      { integrityModeAccepted: true, clientCapabilities: { desktop: true, fullscreen: false, visibilityApi: true } },
+      { integrityModeAccepted: true, clientCapabilities: { desktop: true, fullscreen: true, visibilityApi: false } },
+      { integrityModeAccepted: true, clientCapabilities: { desktop: true, fullscreen: true } },
+    ])("rejects missing or unsupported protected-mode input (%j)", (input) => {
+      expect(protectedModeSupported(input)).toBe(false);
+    });
+  });
 });

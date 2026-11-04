@@ -400,7 +400,7 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
       broadcastToRole(roleId, "alumni.updated", { userId, pathId: stage.assessmentAttempt.userPath.pathId, completedAt: new Date().toISOString() });
     }
     if (outcome.peerResult.milestone) {
-      broadcastToUser(userId, "notification.created", { notificationId: outcome.peerResult.learnerNotificationId, isPersonal: true });
+      // broadcastToUser(userId, "notification.created", { notificationId: outcome.peerResult.learnerNotificationId, isPersonal: true });
       for (const notification of outcome.peerResult.peerNotifications) {
         broadcastToUser(notification.userId, "notification.created", { notificationId: notification.notificationId });
       }

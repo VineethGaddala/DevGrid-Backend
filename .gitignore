@@ -9,3 +9,6 @@ node_modules
 .windsurf/
 
 dist/
+
+# Vitest reports and artifacts
+.vitest/

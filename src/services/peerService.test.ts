@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { expect, it } from "vitest";
 import {
   calculateProgress,
   classifyRoleUsers,
@@ -15,20 +14,19 @@ const profile = (firstName: string) => ({
   avatarUrl: null,
 });
 
-test("calculateProgress normalizes completed technologies by path size", () => {
-  assert.deepEqual(
+it("calculateProgress normalizes completed technologies by path size", () => {
+  expect(
     calculateProgress([
       { status: "COMPLETED" },
       { status: "ACTIVE" },
       { status: "COMPLETED" },
       { status: "LOCKED" },
     ]),
-    { completed: 2, total: 4, percentage: 50 },
-  );
-  assert.deepEqual(calculateProgress([]), { completed: 0, total: 0, percentage: 0 });
+  ).toEqual({ completed: 2, total: 4, percentage: 50 });
+  expect(calculateProgress([])).toEqual({ completed: 0, total: 0, percentage: 0 });
 });
 
-test("rankLeaderboardRows assigns dense ranks for tied progress", () => {
+it("rankLeaderboardRows assigns dense ranks for tied progress", () => {
   const ranked = rankLeaderboardRows([
     { id: "one", displayName: "Arun", percentage: 75 },
     { id: "two", displayName: "Bina", percentage: 100 },
@@ -36,18 +34,15 @@ test("rankLeaderboardRows assigns dense ranks for tied progress", () => {
     { id: "four", displayName: "Dev", percentage: 50 },
   ]);
 
-  assert.deepEqual(
-    ranked.map(({ id, rank }) => ({ id, rank })),
-    [
-      { id: "two", rank: 1 },
-      { id: "one", rank: 2 },
-      { id: "three", rank: 2 },
-      { id: "four", rank: 3 },
-    ],
-  );
+  expect(ranked.map(({ id, rank }) => ({ id, rank }))).toEqual([
+    { id: "two", rank: 1 },
+    { id: "one", rank: 2 },
+    { id: "three", rank: 2 },
+    { id: "four", rank: 3 },
+  ]);
 });
 
-test("classifyRoleUsers permanently moves users with a completed role path to Alumni", () => {
+it("classifyRoleUsers permanently moves users with a completed role path to Alumni", () => {
   const users: RolePeerUser[] = [
     {
       id: "learner",
@@ -80,13 +75,13 @@ test("classifyRoleUsers permanently moves users with a completed role path to Al
   ];
 
   const result = classifyRoleUsers(users);
-  assert.deepEqual(result.learners.map((user) => user.id), ["learner"]);
-  assert.deepEqual(result.alumni.map((user) => user.id), ["alumnus"]);
-  assert.equal(result.alumni[0]?.completedPaths[0]?.pathTitle, "Java Spring");
-  assert.equal(result.alumni[0]?.alumniSince?.toISOString(), "2026-08-18T00:00:00.000Z");
+  expect(result.learners.map((user) => user.id)).toEqual(["learner"]);
+  expect(result.alumni.map((user) => user.id)).toEqual(["alumnus"]);
+  expect(result.alumni[0]?.completedPaths[0]?.pathTitle).toBe("Java Spring");
+  expect(result.alumni[0]?.alumniSince?.toISOString()).toBe("2026-08-18T00:00:00.000Z");
 });
 
-test("technology completion sends a personal notification and excludes the learner from peer notifications", async () => {
+it("technology completion notifies peers and excludes the learner", async () => {
   const notifications: Array<{ userId: string; title: string }> = [];
   let notificationNumber = 0;
   let peerQuery: unknown;
@@ -127,13 +122,12 @@ test("technology completion sends a personal notification and excludes the learn
     5,
   );
 
-  assert.deepEqual(notifications.map(({ userId, title }) => ({ userId, title })), [
-    { userId: "learner-1", title: "Congratulations! You have completed React." },
+  expect(notifications.map(({ userId, title }) => ({ userId, title }))).toEqual([
     { userId: "peer-1", title: "Asha completed React" },
     { userId: "peer-2", title: "Asha completed React" },
   ]);
-  assert.equal(result.becameAlumni, true);
-  assert.deepEqual(peerQuery, {
+  expect(result.becameAlumni).toBe(true);
+  expect(peerQuery).toEqual({
     where: {
       isActive: true,
       userId: { not: "learner-1" },

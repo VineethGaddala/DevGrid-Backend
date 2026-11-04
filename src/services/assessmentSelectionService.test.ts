@@ -1,5 +1,4 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { expect, it } from "vitest";
 import {
   buildTechnologyDistribution,
   nextDifficultyFromPassed,
@@ -34,67 +33,67 @@ const fullBank = () => ([
   ...technologies.flatMap((technology) => Array.from({ length: 5 }, (_, index) => question("ADVANCED", technology, index))),
 ]);
 
-test("legacy comma-delimited technology entries normalize into distinct array values", () => {
-  assert.deepEqual(normalizeTechnologyNames(["HTML, CSS, JS", "CSS"]), ["HTML", "CSS", "JS"]);
-  assert.deepEqual(normalizeTechnologyNames(["React + TS", "Git/GitHub"]), ["React + TS", "Git/GitHub"]);
+it("legacy comma-delimited technology entries normalize into distinct array values", () => {
+  expect(normalizeTechnologyNames(["HTML, CSS, JS", "CSS"])).toEqual(["HTML", "CSS", "JS"]);
+  expect(normalizeTechnologyNames(["React + TS", "Git/GitHub"])).toEqual(["React + TS", "Git/GitHub"]);
 });
 
-test("generation retries request twice the remaining per-technology quota", () => {
-  assert.deepEqual(generationQuotasFor({ HTML: 4, CSS: 3, JS: 0 }, false), { HTML: 4, CSS: 3, JS: 0 });
-  assert.deepEqual(generationQuotasFor({ HTML: 4, CSS: 3, JS: 0 }, true), { HTML: 8, CSS: 6, JS: 0 });
+it("generation retries request twice the remaining per-technology quota", () => {
+  expect(generationQuotasFor({ HTML: 4, CSS: 3, JS: 0 }, false)).toEqual({ HTML: 4, CSS: 3, JS: 0 });
+  expect(generationQuotasFor({ HTML: 4, CSS: 3, JS: 0 }, true)).toEqual({ HTML: 8, CSS: 6, JS: 0 });
 });
 
-test("each difficulty receives a different transcript-section partition", () => {
+it("each difficulty receives a different transcript-section partition", () => {
   const sections = Array.from({ length: 9 }, (_, index) => ({
     id: `section-${index}`, sequence: index, startMs: index * 1000, endMs: (index + 1) * 1000, text: `Topic ${index}`,
   }));
   const easy = selectGenerationSections(sections, 180_000, 0, 3).map((item) => item.id);
   const medium = selectGenerationSections(sections, 180_000, 1, 3).map((item) => item.id);
   const advanced = selectGenerationSections(sections, 180_000, 2, 3).map((item) => item.id);
-  assert.equal(easy.some((id) => medium.includes(id) || advanced.includes(id)), false);
-  assert.equal(medium.some((id) => advanced.includes(id)), false);
-  assert.equal(new Set([...easy, ...medium, ...advanced]).size, sections.length);
+  expect(easy.some((id) => medium.includes(id) || advanced.includes(id))).toBe(false);
+  expect(medium.some((id) => advanced.includes(id))).toBe(false);
+  expect(new Set([...easy, ...medium, ...advanced]).size).toBe(sections.length);
 });
 
-test("technology distributions are near-equal and rotate remainders across retries", () => {
-  assert.deepEqual(Object.values(buildTechnologyDistribution(technologies, 10, 1)).sort(), [3, 3, 4]);
-  assert.deepEqual(Object.values(buildTechnologyDistribution(technologies, 8, 1)).sort(), [2, 3, 3]);
-  assert.deepEqual(Object.values(buildTechnologyDistribution(technologies, 5, 1)).sort(), [1, 2, 2]);
-  assert.equal(buildTechnologyDistribution(technologies, 10, 1)["Node.js"], 4);
-  assert.equal(buildTechnologyDistribution(technologies, 10, 2)["Express"], 4);
-  assert.equal(buildTechnologyDistribution(technologies, 10, 3)["PostgreSQL"], 4);
+it("technology distributions are near-equal and rotate remainders across retries", () => {
+  expect(Object.values(buildTechnologyDistribution(technologies, 10, 1)).sort()).toEqual([3, 3, 4]);
+  expect(Object.values(buildTechnologyDistribution(technologies, 8, 1)).sort()).toEqual([2, 3, 3]);
+  expect(Object.values(buildTechnologyDistribution(technologies, 5, 1)).sort()).toEqual([1, 2, 2]);
+  expect(buildTechnologyDistribution(technologies, 10, 1)["Node.js"]).toBe(4);
+  expect(buildTechnologyDistribution(technologies, 10, 2)["Express"]).toBe(4);
+  expect(buildTechnologyDistribution(technologies, 10, 3)["PostgreSQL"]).toBe(4);
   const fiveTechnologies = ["A", "B", "C", "D", "E"];
   const aggregate = Object.fromEntries(fiveTechnologies.map((tech) => [tech, 0]));
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const distribution = buildTechnologyDistribution(fiveTechnologies, 8, attempt);
     for (const tech of fiveTechnologies) aggregate[tech] = (aggregate[tech] ?? 0) + (distribution[tech] ?? 0);
   }
-  assert.deepEqual(Object.values(aggregate).sort(), [4, 5, 5, 5, 5]);
+  expect(Object.values(aggregate).sort()).toEqual([4, 5, 5, 5, 5]);
 });
 
-test("published bank quotas accept three balanced sets", () => {
+it("published bank quotas accept three balanced sets", () => {
   const result = validateQuestionBankForPublication(fullBank(), technologies, [section]);
-  assert.equal(result.valid, true, result.issues.join("\n"));
-  assert.equal(result.counts.EASY["Express"], 10);
+  expect(result.valid).toBe(true);
+  expect(result.counts.EASY["Express"]).toBe(10);
 });
 
-test("selection avoids seen questions and safe output strips private fields", () => {
+it("selection avoids seen questions and safe output strips private fields", () => {
   const bank = fullBank();
   const firstEasy = new Set(bank.filter((candidate) => candidate.difficulty === "EASY").slice(0, 3).map((candidate) => candidate.id));
   const selected = selectStageQuestions(bank, "EASY", technologies, 1, firstEasy);
-  assert.equal(selected.length, 10);
-  assert.equal(selected.some((candidate) => firstEasy.has(candidate.id)), false);
+  expect(selected).toHaveLength(10);
+  expect(selected.some((candidate) => firstEasy.has(candidate.id))).toBe(false);
   const safe = safeQuestionSet(selected) as unknown as Array<Record<string, unknown>>;
   for (const item of safe) {
-    assert.equal("correctOptionId" in item, false);
-    assert.equal("explanation" in item, false);
-    assert.equal("evidence" in item, false);
-    assert.equal("primaryTechnology" in item, false);
-    assert.equal("aiValidation" in item, false);
+    expect(item).not.toHaveProperty("correctOptionId");
+    expect(item).not.toHaveProperty("explanation");
+    expect(item).not.toHaveProperty("evidence");
+    expect(item).not.toHaveProperty("primaryTechnology");
+    expect(item).not.toHaveProperty("aiValidation");
   }
 });
 
-test("selection follows uneven publishable availability before repeating questions", () => {
+it("selection follows uneven publishable availability before repeating questions", () => {
   const twoTechnologies = ["A", "B"];
   const bank = [
     ...Array.from({ length: 15 }, (_, index) => question("ADVANCED", "A", index)),
@@ -103,24 +102,24 @@ test("selection follows uneven publishable availability before repeating questio
   const seen = new Set<string>();
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const selected = selectStageQuestions(bank, "ADVANCED", twoTechnologies, attempt, seen);
-    assert.equal(selected.some((candidate) => seen.has(candidate.id)), false);
+    expect(selected.some((candidate) => seen.has(candidate.id))).toBe(false);
     selected.forEach((candidate) => seen.add(candidate.id));
   }
-  assert.equal(seen.size, 30);
+  expect(seen.size).toBe(30);
 });
 
-test("score boundaries enforce 80 percent for easy and 70 percent for medium and advanced", () => {
-  assert.equal(didPassStage("EASY", 7), false);
-  assert.equal(didPassStage("EASY", 8), true);
-  assert.equal(didPassStage("MEDIUM", 6), false);
-  assert.equal(didPassStage("MEDIUM", 7), true);
-  assert.equal(didPassStage("ADVANCED", 6), false);
-  assert.equal(didPassStage("ADVANCED", 7), true);
+it("score boundaries enforce 80 percent for easy and 70 percent for medium and advanced", () => {
+  expect(didPassStage("EASY", 7)).toBe(false);
+  expect(didPassStage("EASY", 8)).toBe(true);
+  expect(didPassStage("MEDIUM", 6)).toBe(false);
+  expect(didPassStage("MEDIUM", 7)).toBe(true);
+  expect(didPassStage("ADVANCED", 6)).toBe(false);
+  expect(didPassStage("ADVANCED", 7)).toBe(true);
 });
 
-test("assessment resumes at the first level not yet passed", () => {
-  assert.equal(nextDifficultyFromPassed(new Set()), "EASY");
-  assert.equal(nextDifficultyFromPassed(new Set(["EASY"])), "MEDIUM");
-  assert.equal(nextDifficultyFromPassed(new Set(["EASY", "MEDIUM"])), "ADVANCED");
-  assert.equal(nextDifficultyFromPassed(new Set(["EASY", "MEDIUM", "ADVANCED"])), null);
+it("assessment resumes at the first level not yet passed", () => {
+  expect(nextDifficultyFromPassed(new Set())).toBe("EASY");
+  expect(nextDifficultyFromPassed(new Set(["EASY"]))).toBe("MEDIUM");
+  expect(nextDifficultyFromPassed(new Set(["EASY", "MEDIUM"]))).toBe("ADVANCED");
+  expect(nextDifficultyFromPassed(new Set(["EASY", "MEDIUM", "ADVANCED"]))).toBeNull();
 });
