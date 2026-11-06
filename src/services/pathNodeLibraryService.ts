@@ -53,33 +53,34 @@ const rebuildSnapshots = async (tx: Prisma.TransactionClient, pathIds: string[])
   for (const path of paths) {
     const nodes = toLearningNodes(path.pathNodes);
     await tx.path.update({ where: { id: path.id }, data: { technologiesJson: inputJson(nodes) } });
-    const assessments = await tx.resourceAssessment.findMany({ where: { pathId: path.id } });
-    for (const assessment of assessments) {
-      const node = nodes.find((candidate) => candidate.id === assessment.nodeId);
-      const resource = node?.resources.find((candidate) => candidate.id === assessment.resourceId);
-      const technologiesChanged = !node
-        || node.technologies.length !== assessment.nodeTechnologies.length
-        || node.technologies.some((technology, index) => technology !== assessment.nodeTechnologies[index]);
-      if (!node || !resource || resource.type !== "VIDEO") {
-        await tx.resourceAssessment.update({
-          where: { id: assessment.id },
-          data: { status: "ARCHIVED", publishedAt: null, publishedById: null },
-        });
-        await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
-      } else if (resource.url !== assessment.resourceUrlSnapshot || technologiesChanged) {
-        await tx.resourceAssessment.update({
-          where: { id: assessment.id },
-          data: {
-            resourceUrlSnapshot: resource.url,
-            nodeTechnologies: node.technologies,
-            status: "DRAFT",
-            publishedAt: null,
-            publishedById: null,
-            generationError: "The shared node changed; transcript and bank review are required.",
-          },
-        });
-        await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
-      }
+  }
+};
+
+const revalidateSharedAssessments = async (tx: Prisma.TransactionClient, nodeIds: string[]) => {
+  if (!nodeIds.length) return;
+  const assessments = await tx.resourceAssessment.findMany({ where: { nodeId: { in: nodeIds } } });
+  for (const assessment of assessments) {
+    const resource = await tx.learningResource.findUnique({ where: { id: assessment.resourceId }, include: { node: true } });
+    const node = resource?.node;
+    const technologiesChanged = !node
+      || node.technologies.length !== assessment.nodeTechnologies.length
+      || node.technologies.some((technology, index) => technology !== assessment.nodeTechnologies[index]);
+    if (!resource || !node || node.id !== assessment.nodeId || resource.type !== "VIDEO") {
+      await tx.resourceAssessment.update({ where: { id: assessment.id }, data: { status: "ARCHIVED", publishedAt: null, publishedById: null } });
+      await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
+    } else if (resource.url !== assessment.resourceUrlSnapshot || technologiesChanged) {
+      await tx.resourceAssessment.update({
+        where: { id: assessment.id },
+        data: {
+          resourceUrlSnapshot: resource.url,
+          nodeTechnologies: node.technologies,
+          status: "DRAFT",
+          publishedAt: null,
+          publishedById: null,
+          generationError: "The shared node changed; transcript and bank review are required.",
+        },
+      });
+      await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
     }
   }
 };
@@ -131,6 +132,7 @@ export const syncSharedPathNodes = async (
     where: { nodeId: { in: [...changedNodeIds] } },
     select: { pathId: true },
   });
+  await revalidateSharedAssessments(tx, [...changedNodeIds]);
   await rebuildSnapshots(tx, [...new Set([pathId, ...affectedPaths.map((entry) => entry.pathId)])]);
 };
 

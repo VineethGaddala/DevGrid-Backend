@@ -130,7 +130,6 @@ model Path {
   pathNodes        PathNode[]
 
   userPaths           UserPath[]
-  resourceAssessments ResourceAssessment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -274,7 +273,6 @@ enum AssessmentIntegrityEventType {
 
 model ResourceAssessment {
   id                       String               @id @default(uuid())
-  pathId                   String
   nodeId                   String
   resourceId               String
   resourceUrlSnapshot      String
@@ -296,13 +294,12 @@ model ResourceAssessment {
   createdAt                DateTime             @default(now())
   updatedAt                DateTime             @updatedAt
 
-  path        Path                @relation(fields: [pathId], references: [id], onDelete: Cascade)
   createdBy   User                @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
   publishedBy User?               @relation("AssessmentPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
   attempts    AssessmentAttempt[]
 
-  @@unique([pathId, resourceId])
-  @@index([pathId, nodeId, status])
+  @@unique([resourceId])
+  @@index([nodeId, status])
 }
 
 model AssessmentAttempt {

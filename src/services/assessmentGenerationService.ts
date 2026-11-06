@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "crypto";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
 import type { AssessmentDifficultyName, AssessmentQuestion, TranscriptSection } from "../types/assessment";
-import { findLearningNode, findLearningResource, normalizeTechnologyNames } from "./learningNodeService";
+import { normalizeTechnologyNames } from "./learningNodeService";
 import { asQuestionBank, asTranscriptSections, validateQuestionStructure } from "./questionBankService";
 import { generateQuestionCandidates, getGroqAssessmentConfig, GroqRequestError, validateQuestionCandidates } from "./groqAssessmentService";
 
@@ -88,13 +88,13 @@ export const processAssessmentGeneration = async (payload: Record<string, unknow
   const expectedHash = typeof payload.transcriptHash === "string" ? payload.transcriptHash : "";
   const requestedAsRetry = payload.isRetry === true;
   const assessment = await prisma.resourceAssessment.findUnique({
-    where: { id: assessmentId }, include: { path: { select: { technologiesJson: true } } },
+    where: { id: assessmentId },
   });
   if (!assessment) return;
   if (assessment.transcriptHash !== expectedHash || !["GENERATION_QUEUED", "GENERATING"].includes(assessment.status)) return;
-  const node = findLearningNode(assessment.path.technologiesJson, assessment.nodeId);
-  const resource = node ? findLearningResource(node, assessment.resourceId) : null;
-  if (!node || resource?.type !== "VIDEO" || resource.url !== assessment.resourceUrlSnapshot) {
+  const resource = await prisma.learningResource.findUnique({ where: { id: assessment.resourceId }, include: { node: true } });
+  const node = resource?.node;
+  if (!resource || !node || node.id !== assessment.nodeId || resource.type !== "VIDEO" || resource.url !== assessment.resourceUrlSnapshot) {
     await prisma.resourceAssessment.update({ where: { id: assessment.id }, data: { status: "FAILED", generationError: "Assessment source changed before generation started." } });
     return;
   }

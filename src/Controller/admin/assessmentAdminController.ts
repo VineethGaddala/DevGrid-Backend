@@ -19,17 +19,23 @@ const sendError = (res: Response, status: number, message: string, code: string,
 
 const assessmentIdParam = (req: Request) => typeof req.params.assessmentId === "string" ? req.params.assessmentId : "";
 
-const loadAssessment = (assessmentId: string) => prisma.resourceAssessment.findUnique({
-  where: { id: assessmentId },
-  include: { path: { select: { technologiesJson: true } } },
-});
+const loadAssessment = (assessmentId: string) => prisma.resourceAssessment.findUnique({ where: { id: assessmentId } });
+
+const loadAssessmentSource = async (nodeId: string, resourceId: string) => {
+  const resource = await prisma.learningResource.findUnique({ where: { id: resourceId }, include: { node: true } });
+  if (!resource || resource.nodeId !== nodeId) return null;
+  return {
+    node: { id: resource.node.id, title: resource.node.title, technologies: resource.node.technologies },
+    resource: { id: resource.id, title: resource.title, url: resource.url, type: resource.type },
+  };
+};
 
 export const listPathAssessments = async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
   const pathId = typeof req.params.pathId === "string" ? req.params.pathId : "";
   const path = await prisma.path.findUnique({
     where: { id: pathId },
-    select: { id: true, title: true, technologiesJson: true, resourceAssessments: true },
+    select: { id: true, title: true, technologiesJson: true },
   });
   if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
   const generationJobs = await prisma.outboxJob.findMany({
@@ -45,6 +51,11 @@ export const listPathAssessments = async (req: Request, res: Response) => {
     if (typeof candidateId === "string" && !jobByAssessmentId.has(candidateId)) jobByAssessmentId.set(candidateId, job);
   }
   const nodes = normalizeLearningNodes(path.technologiesJson);
+  const resourceIds = nodes.flatMap((node) => node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => resource.id));
+  const assessments = resourceIds.length
+    ? await prisma.resourceAssessment.findMany({ where: { resourceId: { in: resourceIds } } })
+    : [];
+  const assessmentByResource = new Map(assessments.map((assessment) => [assessment.resourceId, assessment]));
   return res.json({
     path: { id: path.id, title: path.title },
     nodes: nodes.map((node) => ({
@@ -52,7 +63,7 @@ export const listPathAssessments = async (req: Request, res: Response) => {
       title: node.title,
       technologies: node.technologies,
       videos: node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => {
-        const assessment = path.resourceAssessments.find((candidate) => candidate.resourceId === resource.id);
+        const assessment = assessmentByResource.get(resource.id);
         return {
           resource,
           assessment: assessment ? {
@@ -103,16 +114,12 @@ export const putTranscript = async (req: Request, res: Response) => {
     }
     const sections = parseTranscript(content);
     const transcriptHash = createHash("sha256").update(content, "utf8").digest("hex");
-    const existing = await prisma.resourceAssessment.findUnique({
-      where: { pathId_resourceId: { pathId, resourceId } },
-      select: { id: true },
-    });
+    const existing = await prisma.resourceAssessment.findUnique({ where: { resourceId }, select: { id: true } });
 
     const assessment = await prisma.$transaction(async (tx) => {
       const saved = await tx.resourceAssessment.upsert({
-        where: { pathId_resourceId: { pathId, resourceId } },
+        where: { resourceId },
         create: {
-          pathId,
           nodeId,
           resourceId,
           resourceUrlSnapshot: resource.url,
@@ -174,8 +181,9 @@ export const requestGeneration = async (req: Request, res: Response) => {
   if (!assessment.transcriptHash || !assessment.authorizationConfirmedAt || !asTranscriptSections(assessment.transcriptSectionsJson).length) {
     return sendError(res, 422, "An authorized timestamped transcript is required.", "TRANSCRIPT_REQUIRED");
   }
-  const currentNode = findLearningNode(assessment.path.technologiesJson, assessment.nodeId);
-  const currentResource = currentNode ? findLearningResource(currentNode, assessment.resourceId) : null;
+  const source = await loadAssessmentSource(assessment.nodeId, assessment.resourceId);
+  const currentNode = source?.node;
+  const currentResource = source?.resource;
   const assessmentTechnologies = normalizeTechnologyNames(assessment.nodeTechnologies);
   if (!currentNode || currentResource?.type !== "VIDEO" || currentResource.url !== assessment.resourceUrlSnapshot
     || currentNode.technologies.length !== assessmentTechnologies.length
@@ -369,8 +377,9 @@ export const publishAssessment = async (req: Request, res: Response) => {
   const assessment = await loadAssessment(assessmentIdParam(req));
   if (!assessment) return sendError(res, 404, "Assessment not found.", "ASSESSMENT_NOT_FOUND");
   if (["GENERATION_QUEUED", "GENERATING"].includes(assessment.status)) return sendError(res, 409, "Wait for generation to finish before publishing.", "GENERATION_ACTIVE");
-  const currentNode = findLearningNode(assessment.path.technologiesJson, assessment.nodeId);
-  const currentResource = currentNode ? findLearningResource(currentNode, assessment.resourceId) : null;
+  const source = await loadAssessmentSource(assessment.nodeId, assessment.resourceId);
+  const currentNode = source?.node;
+  const currentResource = source?.resource;
   const assessmentTechnologies = normalizeTechnologyNames(assessment.nodeTechnologies);
   const sourceIsCurrent = currentNode && currentResource?.type === "VIDEO"
     && currentResource.url === assessment.resourceUrlSnapshot

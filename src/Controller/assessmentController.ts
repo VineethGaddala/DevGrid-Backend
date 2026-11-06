@@ -67,7 +67,7 @@ export const getAssessmentStatus = async (req: Request, res: Response) => {
     return sendError(res, 403, "This learning node is not active.", "NODE_NOT_ACTIVE");
   }
   const assessment = await prisma.resourceAssessment.findUnique({
-    where: { pathId_resourceId: { pathId: userPath.pathId, resourceId } },
+    where: { resourceId },
     include: {
       attempts: {
         where: { userPathId: userPath.id, nodeProgressId: progress.id },
@@ -75,6 +75,9 @@ export const getAssessmentStatus = async (req: Request, res: Response) => {
       },
     },
   });
+  if (assessment && assessment.nodeId !== node.id) {
+    return sendError(res, 409, "Assessment source does not match this learning node.", "STALE_ASSESSMENT_SOURCE");
+  }
   if (!assessment || assessment.status !== "PUBLISHED") {
     return res.json({ available: false, reason: "ASSESSMENT_NOT_PUBLISHED", thresholds });
   }
@@ -111,14 +114,15 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
   if (!assessment) return sendError(res, 404, "Assessment not found.", "ASSESSMENT_NOT_FOUND");
   if (assessment.status !== "PUBLISHED") return sendError(res, 409, "Assessment is not published.", "ASSESSMENT_NOT_PUBLISHED");
   const userPath = await prisma.userPath.findFirst({
-    where: { userId, pathId: assessment.pathId, isActive: true },
+    where: { userId, isActive: true },
     include: { path: true, nodes: true },
   });
   if (!userPath) return sendError(res, 403, "Assessment is outside the active learning path.", "WRONG_ACTIVE_PATH");
   const node = findLearningNode(userPath.path.technologiesJson, assessment.nodeId);
   const resource = node ? findLearningResource(node, assessment.resourceId) : null;
+  if (!node || !resource) return sendError(res, 403, "Assessment is outside the active learning path.", "WRONG_ACTIVE_PATH");
   const assessmentTechnologies = normalizeTechnologyNames(assessment.nodeTechnologies);
-  if (!node || !resource || resource.type !== "VIDEO") return sendError(res, 409, "Assessment source is stale.", "STALE_ASSESSMENT_SOURCE");
+  if (resource.type !== "VIDEO") return sendError(res, 409, "Assessment source is stale.", "STALE_ASSESSMENT_SOURCE");
   if (resource.url !== assessment.resourceUrlSnapshot
     || node.technologies.length !== assessmentTechnologies.length
     || node.technologies.some((technology, index) => technology !== assessmentTechnologies[index])) {
