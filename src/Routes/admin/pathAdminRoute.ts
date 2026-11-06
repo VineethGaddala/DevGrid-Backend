@@ -5,6 +5,7 @@ import {
   getAllPaths,
   getPathById,
   getPathByTitle,
+  listSharedNodes,
   updatePath,
 } from '../../Controller/admin/pathAdminController';
 import { listPathAssessments, putTranscript } from '../../Controller/admin/assessmentAdminController';
@@ -12,6 +13,7 @@ import { listPathAssessments, putTranscript } from '../../Controller/admin/asses
 const router = Router();
 
 router.get('/', getAllPaths);
+router.get('/learning-nodes', listSharedNodes);
 router.get('/title/:title', getPathByTitle);
 router.get('/:pathId/assessments', listPathAssessments);
 router.put('/:pathId/nodes/:nodeId/resources/:resourceId/transcript', putTranscript);

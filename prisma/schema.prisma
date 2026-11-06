@@ -105,6 +105,7 @@ model Role {
   availability          Boolean               @default(false)
   imageUrl              String?
   paths                 Path[]
+  learningNodes         LearningNode[]
   competitionActivities CompetitionActivity[]
 
   createdAt DateTime @default(now())
@@ -123,7 +124,10 @@ model Path {
   roleId String
   role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
-  technologiesJson Json
+  // Kept as a read-model while existing learner endpoints transition to the
+  // normalized node library. Admin writes always rebuild it from pathNodes.
+  technologiesJson Json @default("[]")
+  pathNodes        PathNode[]
 
   userPaths           UserPath[]
   resourceAssessments ResourceAssessment[]
@@ -134,8 +138,51 @@ model Path {
   @@unique([roleId, title])
 }
 
-// Removed models: Technology, PathTechnology, Resource
-// Their data is now embedded within Path.technologiesJson
+// Shared curriculum content. A node belongs to one role and can be placed in
+// any number of that role's paths through PathNode.
+model LearningNode {
+  id           String             @id @default(uuid())
+  roleId       String
+  role         Role               @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  title        String
+  icon         String             @default("school")
+  technologies String[]
+  resources    LearningResource[]
+  pathLinks    PathNode[]
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@index([roleId, title])
+}
+
+model LearningResource {
+  id        String       @id @default(uuid())
+  nodeId    String
+  node      LearningNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  title     String
+  url       String
+  type      String
+  isPrimary Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([nodeId])
+}
+
+// Placement is path-specific: the same shared node may have a different order
+// in each specialization.
+model PathNode {
+  pathId String
+  nodeId String
+  order  Int
+
+  path Path         @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  node LearningNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+
+  @@id([pathId, nodeId])
+  @@unique([pathId, order])
+  @@index([nodeId])
+}
 
 //- USER PROGRESS TRACKING MODELS -//
 
