@@ -123,9 +123,9 @@ export const validateQuestionBankForPublication = (
 };
 
 export const stageRules: Record<AssessmentDifficultyName, { totalQuestions: number; requiredCorrect: number }> = {
-  EASY: { totalQuestions: 10, requiredCorrect: 8 },
-  MEDIUM: { totalQuestions: 10, requiredCorrect: 7 },
-  ADVANCED: { totalQuestions: 10, requiredCorrect: 7 },
+  EASY: { totalQuestions: 5, requiredCorrect: 4 },
+  MEDIUM: { totalQuestions: 5, requiredCorrect: 4 },
+  ADVANCED: { totalQuestions: 5, requiredCorrect: 4 },
 };
 
 export const didPassStage = (difficulty: AssessmentDifficultyName, correctCount: number) =>

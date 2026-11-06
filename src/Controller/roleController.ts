@@ -24,12 +24,16 @@ export const selectRole = async (req: Request, res: Response) => {
                 title: true,
                 roleId: true,
                 technologiesJson: true,
-                role: { select: { title: true } },
+                role: { select: { title: true, availability: true } },
             },
         });
 
         if (!path) {
             return res.status(404).json({ message: 'Learning path not found.' });
+        }
+
+        if (!path.role.availability) {
+            return res.status(403).json({ message: 'This role is not currently available for selection.' });
         }
 
         const nodes = normalizeLearningNodes(path.technologiesJson);

@@ -309,8 +309,8 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
   if (stage.assessmentAttempt.status !== "IN_PROGRESS") {
     return sendError(res, 409, "Assessment attempt is no longer active.", "ATTEMPT_INVALIDATED");
   }
-  const responses = Array.isArray(req.body.responses) ? req.body.responses : [];
   const questions = stage.questionSetJson as unknown as AssessmentQuestion[];
+  const responses = Array.isArray(req.body?.responses) ? req.body.responses : [];
   const responseByQuestion = new Map<string, string>();
   for (const response of responses) {
     if (!response || typeof response !== "object" || typeof response.questionId !== "string" || typeof response.selectedOptionId !== "string") {
