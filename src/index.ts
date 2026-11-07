@@ -15,6 +15,7 @@ import assessmentStageAttemptRouter from './Routes/assessmentStageAttemptRoute'
 import { verifyAccessToken } from './middlewares/authMiddleware'
 import { adminAuth } from './middlewares/adminAuthMiddleware'
 import { processOutboxBatch } from './services/notificationService'
+import { pruneStaleTokens } from './Controller/authController'
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -100,4 +101,10 @@ app.listen(PORT, () => {
       console.error('Scheduled outbox run failed:', error);
     });
   }, OUTBOX_INTERVAL_MS);
+
+  setInterval(() => {
+    void pruneStaleTokens().catch((error) => {
+      console.error('Scheduled token pruning failed:', error);
+    });
+  }, 60 * 60 * 1000);
 });

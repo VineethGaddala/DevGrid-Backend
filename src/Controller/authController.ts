@@ -2,34 +2,47 @@ import "dotenv/config";
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt, { JwtPayload } from 'jsonwebtoken';
-import { PrismaClient, UserRole } from '../generated/prisma/client';
-import { randomBytes } from 'crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { UserRole } from '../generated/prisma/client';
+import { randomUUID } from 'crypto';
+import { prisma } from '../lib/prisma';
 import {
   generateAccessToken,
   generateRefreshToken,
   sendRefreshToken,
   clearRefreshToken,
+  JWT_REFRESH_SECRET,
+  REFRESH_TOKEN_EXPIRATION_DAYS,
 } from '../utils/tokenUtils';
 
-const connectionString = process.env.DATABASE_URL;
-
-const prisma = new PrismaClient({
-  adapter: new PrismaPg({
-    connectionString,
-  }),
-});
+/**
+ * Prunes expired and stale revoked refresh tokens from the database
+ * to prevent indefinite table growth and database bloat.
+ */
+export const pruneStaleTokens = async (userId?: string) => {
+  try {
+    const expirationCutoff = new Date(Date.now() - REFRESH_TOKEN_EXPIRATION_DAYS * 24 * 60 * 60 * 1000);
+    await prisma.refreshToken.deleteMany({
+      where: {
+        ...(userId ? { userId } : {}),
+        OR: [
+          { createdAt: { lt: expirationCutoff } },
+          { revoked: true, updatedAt: { lt: expirationCutoff } },
+        ],
+      },
+    });
+  } catch (error) {
+    console.error('Failed to prune stale refresh tokens:', error);
+  }
+};
 
 export const signup = async (req: Request, res: Response) => {
   const { fullName, email, password, adminKey } = req.body;
-  console.log(adminKey);
   const ADMIN_REGISTRATION_KEY = process.env.ADMIN_REGISTRATION_KEY;
 
   if (!fullName || !email || !password) {
     return res.status(400).json({ message: 'All fields are required.' });
   }
 
-  // Check if user already exists
   try {
     const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
@@ -44,7 +57,6 @@ export const signup = async (req: Request, res: Response) => {
       if (ADMIN_REGISTRATION_KEY && adminKey === ADMIN_REGISTRATION_KEY) {
         role = 'ADMIN';
       } else {
-        // If the key is provided but incorrect, reject the signup
         return res.status(403).json({ message: 'Invalid Admin Key.' });
       }
     }
@@ -61,19 +73,33 @@ export const signup = async (req: Request, res: Response) => {
           },
         },
       },
+      include: {
+        studentProfile: true,
+      },
     });
 
-    const sessionId = randomBytes(16).toString('hex');
+    // Anchor sessionId to the primary key id of the RefreshToken record
+    const sessionId = randomUUID();
 
-    // Generate tokens (access token is short-lived, refresh token is long-lived and httpOnly)
+    // Generate tokens
     const accessToken = generateAccessToken(newUser, sessionId);
     const refreshToken = generateRefreshToken(newUser, sessionId);
+    const hashedToken = await bcrypt.hash(refreshToken, 10);
 
-    // Store refresh token in DB
-    await prisma.refreshToken.create({ data: { userId: newUser.id, hashedToken: await bcrypt.hash(refreshToken, 10) } });
+    // Store refresh token in DB with the exact sessionId as its primary key
+    await prisma.refreshToken.create({
+      data: {
+        id: sessionId,
+        userId: newUser.id,
+        hashedToken,
+      },
+    });
 
     sendRefreshToken(res, refreshToken);
-    return res.status(201).json({ accessToken, user: { id: newUser.id, fullName, email: newUser.email, state: newUser.state } });
+    return res.status(201).json({
+      accessToken,
+      user: { id: newUser.id, fullName, email: newUser.email, state: newUser.state },
+    });
   } catch (error) {
     console.error('Signup error:', error);
     return res.status(500).json({ message: 'Server error during registration.' });
@@ -98,6 +124,14 @@ export const login = async (req: Request, res: Response) => {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
+    if (!user.isActive) {
+      return res.status(403).json({
+        message: 'Account is deactivated. Please contact support.',
+        code: 'ACCOUNT_DEACTIVATED',
+        details: {},
+      });
+    }
+
     const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials.' });
@@ -108,19 +142,33 @@ export const login = async (req: Request, res: Response) => {
       return res.status(403).json({ message: 'Unauthorized: Not an administrator.' });
     }
 
-    const sessionId = randomBytes(16).toString('hex');
+    // Anchor sessionId to the primary key id of the RefreshToken record
+    const sessionId = randomUUID();
 
     // Generate tokens
     const accessToken = generateAccessToken(user, sessionId);
     const refreshToken = generateRefreshToken(user, sessionId);
+    const hashedToken = await bcrypt.hash(refreshToken, 10);
 
-    // Store refresh token in DB
-    await prisma.refreshToken.create({ data: { userId: user.id, hashedToken: await bcrypt.hash(refreshToken, 10) } });
+    // Store refresh token in DB with the exact sessionId as its primary key
+    await prisma.refreshToken.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        hashedToken,
+      },
+    });
+
+    // Clean up stale tokens for this user in background
+    void pruneStaleTokens(user.id);
 
     sendRefreshToken(res, refreshToken);
 
     const fullName = [user.studentProfile?.firstName, user.studentProfile?.lastName].filter(Boolean).join(' ');
-    return res.status(200).json({ accessToken, user: { id: user.id, fullName, email: user.email, state: user.state } });
+    return res.status(200).json({
+      accessToken,
+      user: { id: user.id, fullName, email: user.email, state: user.state },
+    });
   } catch (error) {
     console.error('Login error:', error);
     return res.status(500).json({ message: 'Server error during login.' });
@@ -129,21 +177,37 @@ export const login = async (req: Request, res: Response) => {
 
 export const refreshToken = async (req: Request, res: Response) => {
   const token = req.cookies.jid;
-  if (!token) return res.status(401).json({ accessToken: '' });
+  if (!token) {
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Refresh token missing.',
+      code: 'UNAUTHENTICATED',
+      details: {},
+    });
+  }
 
   let payload: JwtPayload;
   try {
-    payload = jwt.verify(token, process.env.JWT_REFRESH_SECRET || 'supersecretjwtrefreshkey') as JwtPayload;
+    payload = jwt.verify(token, JWT_REFRESH_SECRET) as JwtPayload;
   } catch (err) {
     console.error('Refresh token verification error:', err);
-    return res.status(401).json({ accessToken: '' });
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Invalid or expired refresh token.',
+      code: 'INVALID_REFRESH_TOKEN',
+      details: {},
+    });
   }
 
-  // Token is valid, find user
-  // Also, ensure the payload has a subject (user ID)
-  if (!payload.sub) {
-    console.error('Refresh token is missing subject (sub).');
-    return res.status(401).json({ accessToken: '' });
+  // Ensure payload has subject (user ID) and sessionId
+  if (!payload.sub || !payload.sid) {
+    console.error('Refresh token is missing subject or sessionId.');
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Malformed refresh token payload.',
+      code: 'UNAUTHENTICATED',
+      details: {},
+    });
   }
 
   const user = await prisma.user.findUnique({
@@ -153,35 +217,91 @@ export const refreshToken = async (req: Request, res: Response) => {
     },
   });
 
-  if (!user) return res.status(401).json({ accessToken: '' });
+  if (!user || !user.isActive) {
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'User not found or account is deactivated.',
+      code: 'UNAUTHENTICATED',
+      details: {},
+    });
+  }
 
-  const userRefreshTokens = await prisma.refreshToken.findMany({
-    where: { userId: user.id, revoked: false },
+  // 1. Direct O(1) indexed lookup using payload.sid (matching RefreshToken.id)
+  const dbToken = await prisma.refreshToken.findUnique({
+    where: { id: payload.sid },
   });
 
-  const dbToken = userRefreshTokens.find(rt => bcrypt.compareSync(token, rt.hashedToken)); // Using bcrypt.compareSync
+  if (!dbToken || dbToken.userId !== user.id) {
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Session not found or expired.',
+      code: 'UNAUTHENTICATED',
+      details: {},
+    });
+  }
 
-  if (!dbToken) return res.status(401).json({ accessToken: '' });
+  // 2. Token Reuse / Replay Detection:
+  // If an already-revoked token is submitted, the session family has been compromised!
+  if (dbToken.revoked) {
+    console.warn(`Suspicious refresh token reuse detected for user ${user.id}. Revoking all sessions.`);
+    await prisma.refreshToken.updateMany({
+      where: { userId: user.id },
+      data: { revoked: true },
+    });
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Compromised token reuse detected. All sessions have been terminated.',
+      code: 'TOKEN_COMPROMISED',
+      details: {},
+    });
+  }
 
-  // --- Refresh Token Rotation: Revoke the old token and issue a new one ---
-  await prisma.refreshToken.update({
-    where: { id: dbToken.id },
-    data: { revoked: true },
-  });
+  // 3. Verify single token hash asynchronously (no event loop blocking)
+  const isMatch = await bcrypt.compare(token, dbToken.hashedToken);
+  if (!isMatch) {
+    clearRefreshToken(res);
+    return res.status(401).json({
+      message: 'Invalid session token.',
+      code: 'UNAUTHENTICATED',
+      details: {},
+    });
+  }
 
-  // Generate a new session ID for the new tokens
-  const sessionId = randomBytes(16).toString('hex');
-  const newAccessToken = generateAccessToken(user, sessionId);
-  const newRefreshToken = generateRefreshToken(user, sessionId);
+  // 4. Atomic Token Rotation:
+  // Revoke old token and create new token inside a single database transaction.
+  const nextSessionId = randomUUID();
+  const newAccessToken = generateAccessToken(user, nextSessionId);
+  const newRefreshToken = generateRefreshToken(user, nextSessionId);
+  const newHashedToken = await bcrypt.hash(newRefreshToken, 10);
 
-  // Store new refresh token
-  await prisma.refreshToken.create({
-    data: { userId: user.id, hashedToken: await bcrypt.hash(newRefreshToken, 10) },
-  });
+  try {
+    await prisma.$transaction([
+      prisma.refreshToken.update({
+        where: { id: dbToken.id },
+        data: { revoked: true },
+      }),
+      prisma.refreshToken.create({
+        data: {
+          id: nextSessionId,
+          userId: user.id,
+          hashedToken: newHashedToken,
+        },
+      }),
+    ]);
+  } catch (rotationError) {
+    console.error('Failed to atomically rotate refresh token:', rotationError);
+    clearRefreshToken(res);
+    return res.status(500).json({
+      message: 'Server error during session refresh.',
+      code: 'ROTATION_FAILED',
+      details: {},
+    });
+  }
+
+  // Clean up stale tokens asynchronously
+  void pruneStaleTokens(user.id);
 
   sendRefreshToken(res, newRefreshToken);
-  // --- End Rotation ---
-
   return res.status(200).json({ accessToken: newAccessToken });
 };
 
@@ -190,29 +310,19 @@ export const logout = async (req: Request, res: Response) => {
 
   if (token) {
     try {
-      const payload = jwt.verify(token, process.env.JWT_REFRESH_SECRET || 'supersecretjwtrefreshkey') as JwtPayload;
+      const payload = jwt.verify(token, JWT_REFRESH_SECRET) as JwtPayload;
 
-      if (!payload.sub) {
-        throw new Error("No sub in JWT payload");
-      }
-
-      const userRefreshTokens = await prisma.refreshToken.findMany({
-        where: { userId: payload.sub, revoked: false },
-      });
-
-      const dbToken = userRefreshTokens.find(rt => bcrypt.compareSync(token, rt.hashedToken));
-
-      if (dbToken) {
-        await prisma.refreshToken.update({
-          where: { id: dbToken.id },
+      if (payload?.sid) {
+        await prisma.refreshToken.updateMany({
+          where: { id: payload.sid, revoked: false },
           data: { revoked: true },
         });
       }
     } catch (error) {
-      // Ignore errors, just clear the cookie
       console.error("Error during logout token revocation:", error);
     }
   }
+
   // Always clear the refresh token cookie from the client
   clearRefreshToken(res);
   return res.status(200).json({ message: 'Logged out successfully.' });

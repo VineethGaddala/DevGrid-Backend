@@ -1,10 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import type { AccessTokenPayload } from '../types/auth';
-
-
-
-const JWT_SECRET = process.env.JWT_SECRET || 'supersecretjwtkey';
+import { JWT_SECRET } from '../utils/tokenUtils';
 
 export const verifyAccessToken = (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
@@ -27,10 +24,6 @@ export const verifyAccessToken = (req: Request, res: Response, next: NextFunctio
     next(); // Proceed to the next middleware/route handler
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
-      // If the token is expired, we can still decode it to get the payload
-      // This is useful for refresh token logic that might need user info
-      const expiredPayload = jwt.decode(token) as AccessTokenPayload & JwtPayload;
-      req.user = expiredPayload; // Attach expired user info
       return res.status(401).json({ message: 'Access token expired.', code: 'ACCESS_TOKEN_EXPIRED', details: {} });
     }
     // For other errors (malformed, invalid signature), treat as invalid token

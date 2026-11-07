@@ -7,8 +7,11 @@ export type { AccessTokenPayload } from '../types/auth';
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecretjwtkey';
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'supersecretjwtrefreshkey';
 
+export { JWT_SECRET, JWT_REFRESH_SECRET };
+
 const ACCESS_TOKEN_EXPIRATION = '15m'; // Short-lived access token
-const REFRESH_TOKEN_EXPIRATION_DAYS = 7;
+export const REFRESH_TOKEN_EXPIRATION_DAYS = 7;
+export const COOKIE_PATH = process.env.REFRESH_TOKEN_COOKIE_PATH || '/auth';
 
 export const generateAccessToken = (user: TokenUser, sessionId: string): string => {
   const payload: AccessTokenPayload = {
@@ -34,7 +37,7 @@ export const sendRefreshToken = (res: Response, token: string) => {
     httpOnly: true, 
     secure: isProduction,
     sameSite: isProduction ? 'none' : 'lax',
-    path: '/', 
+    path: COOKIE_PATH, 
     maxAge: REFRESH_TOKEN_EXPIRATION_DAYS * 24 * 60 * 60 * 1000,
   });
 };
@@ -45,7 +48,7 @@ export const clearRefreshToken = (res: Response) => {
     httpOnly: true,
     secure: isProduction,
     sameSite: isProduction ? 'none' : 'lax',
-    path: "/",
+    path: COOKIE_PATH,
     expires: new Date(0), 
   });
 };
