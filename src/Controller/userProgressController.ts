@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
 import { normalizeLearningNodes } from "../services/learningNodeService";
 import { syncNodeProgress } from "../services/nodeProgressService";
+import { syncProjectProgress } from "../services/projectProgressionService";
 import { UserState } from "../generated/prisma/client";
 import { randomBytes } from "crypto";
 import { generateAccessToken } from "../utils/tokenUtils";
@@ -21,13 +22,38 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
     }
 
     const nodes = normalizeLearningNodes(userPath.path.technologiesJson);
-    const progress = await prisma.$transaction((tx) => syncNodeProgress(tx, userPath.id, nodes));
+    const { progress, projects } = await prisma.$transaction(async (tx) => {
+      const nodeProgress = await syncNodeProgress(tx, userPath.id, nodes);
+      const syncedProjects = await syncProjectProgress(tx, userPath.id, userPath.path.id);
+      return { progress: nodeProgress, projects: syncedProjects.items };
+    });
     const responseNodes = nodes.map((node) => ({
       ...node,
       status: progress.find((entry) => entry.nodeId === node.id)?.status ?? "LOCKED",
     }));
 
-    return res.status(200).json({ ...userPath.path, technologiesJson: responseNodes });
+    return res.status(200).json({
+      ...userPath.path,
+      technologiesJson: responseNodes,
+      projects: projects.map((entry) => ({
+        pathProjectId: entry.pathProject.id,
+        projectId: entry.pathProject.projectId,
+        slug: entry.pathProject.project.slug,
+        title: entry.pathProject.project.title,
+        description: entry.pathProject.project.description,
+        stage: entry.pathProject.stage,
+        mode: entry.pathProject.project.mode,
+        nodeId: entry.pathProject.nodeId,
+        nodeTitle: entry.pathProject.node?.title ?? null,
+        order: entry.pathProject.order,
+        isProgressionRequirement: entry.pathProject.isProgressionRequirement,
+        requireNodeAssessmentBeforeSubmit: entry.pathProject.requireNodeAssessmentBeforeSubmit,
+        isAiReviewPilot: entry.pathProject.project.isAiReviewPilot,
+        status: entry.status,
+        approvedAt: entry.approvedAt,
+        latestSubmission: entry.latestSubmission,
+      })),
+    });
   } catch (error) {
     console.error("Failed to get user path and progress:", error);
     return res.status(500).json({ message: "Could not fetch the active learning path.", code: "PATH_PROGRESS_FETCH_FAILED", details: {} });

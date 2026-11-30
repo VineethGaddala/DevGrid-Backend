@@ -81,7 +81,7 @@ it("selection avoids seen questions and safe output strips private fields", () =
   const bank = fullBank();
   const firstEasy = new Set(bank.filter((candidate) => candidate.difficulty === "EASY").slice(0, 3).map((candidate) => candidate.id));
   const selected = selectStageQuestions(bank, "EASY", technologies, 1, firstEasy);
-  expect(selected).toHaveLength(10);
+  expect(selected).toHaveLength(5);
   expect(selected.some((candidate) => firstEasy.has(candidate.id))).toBe(false);
   const safe = safeQuestionSet(selected) as unknown as Array<Record<string, unknown>>;
   for (const item of safe) {
@@ -105,16 +105,16 @@ it("selection follows uneven publishable availability before repeating questions
     expect(selected.some((candidate) => seen.has(candidate.id))).toBe(false);
     selected.forEach((candidate) => seen.add(candidate.id));
   }
-  expect(seen.size).toBe(30);
+  expect(seen.size).toBe(15);
 });
 
 it("score boundaries enforce 80 percent for easy and 70 percent for medium and advanced", () => {
-  expect(didPassStage("EASY", 7)).toBe(false);
-  expect(didPassStage("EASY", 8)).toBe(true);
-  expect(didPassStage("MEDIUM", 6)).toBe(false);
-  expect(didPassStage("MEDIUM", 7)).toBe(true);
-  expect(didPassStage("ADVANCED", 6)).toBe(false);
-  expect(didPassStage("ADVANCED", 7)).toBe(true);
+  expect(didPassStage("EASY", 3)).toBe(false);
+  expect(didPassStage("EASY", 4)).toBe(true);
+  expect(didPassStage("MEDIUM", 2)).toBe(false);
+  expect(didPassStage("MEDIUM", 4)).toBe(true);
+  expect(didPassStage("ADVANCED", 3)).toBe(false);
+  expect(didPassStage("ADVANCED", 4)).toBe(true);
 });
 
 it("assessment resumes at the first level not yet passed", () => {

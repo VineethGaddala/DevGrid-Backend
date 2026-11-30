@@ -6,6 +6,7 @@ import { generateAccessToken } from "../utils/tokenUtils";
 import { prisma } from "../lib/prisma";
 import { normalizeLearningNodes } from "../services/learningNodeService";
 import { syncNodeProgress } from "../services/nodeProgressService";
+import { syncProjectProgress } from "../services/projectProgressionService";
 
 export const selectRole = async (req: Request, res: Response) => {
     const { pathId } = req.body;
@@ -77,6 +78,7 @@ export const selectRole = async (req: Request, res: Response) => {
                 });
 
             await syncNodeProgress(tx, selectedUserPath.id, nodes);
+            await syncProjectProgress(tx, selectedUserPath.id, path.id);
 
             if (previousActivePath && previousActivePath.pathId !== path.id) {
                 await tx.competitionActivity.create({

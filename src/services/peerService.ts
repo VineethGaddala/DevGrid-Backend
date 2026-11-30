@@ -47,9 +47,22 @@ export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile 
 const completedPath = (userPath: RolePeerUser["userPaths"][number]) => {
   const progress = calculateProgress(userPath.nodes);
   if (!progress.total || progress.completed !== progress.total) return null;
-  const completionDates = userPath.nodes
+
+  const requiredProjectIds = userPath.path.pathProjects?.map((project) => project.id) ?? [];
+  const projectProgress = userPath.projectProgress ?? [];
+  for (const requiredId of requiredProjectIds) {
+    const entry = projectProgress.find((item) => item.pathProjectId === requiredId);
+    if (!entry || entry.status !== "APPROVED") return null;
+  }
+
+  const nodeDates = userPath.nodes
     .map((technology) => technology.completedAt)
     .filter((date): date is Date => Boolean(date));
+  const projectDates = projectProgress
+    .filter((item) => requiredProjectIds.includes(item.pathProjectId))
+    .map((item) => item.approvedAt)
+    .filter((date): date is Date => Boolean(date));
+  const completionDates = [...nodeDates, ...projectDates];
   const completedAt = completionDates.length
     ? new Date(Math.max(...completionDates.map((date) => date.getTime())))
     : null;
@@ -156,8 +169,21 @@ export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {
         where: { path: { roleId } },
         select: {
           isActive: true,
-          path: { select: { id: true, title: true } },
+          path: {
+            select: {
+              id: true,
+              title: true,
+              pathProjects: {
+                where: {
+                  isProgressionRequirement: true,
+                  project: { status: "PUBLISHED" },
+                },
+                select: { id: true },
+              },
+            },
+          },
           nodes: { select: { status: true, completedAt: true } },
+          projectProgress: { select: { pathProjectId: true, status: true, approvedAt: true } },
         },
       },
     },

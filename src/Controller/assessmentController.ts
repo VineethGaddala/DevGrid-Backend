@@ -17,6 +17,7 @@ import {
   protectedModeSupported,
 } from "../services/assessmentIntegrityService";
 import { broadcastToRole, broadcastToUser } from "../services/sseHub";
+import { advanceProgressionAfterNodeMastery } from "../services/projectProgressionService";
 import type { AssessmentQuestion } from "../types/assessment";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
@@ -372,17 +373,13 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
         completedByAssessmentAttemptId: stage.assessmentAttempt.id,
       },
     });
-    if (!completed.count) return { completedNow: false, peerResult: null };
-    const nextNode = await tx.userNodeProgress.findFirst({
-      where: {
-        userPathId: stage.assessmentAttempt.userPathId,
-        order: { gt: stage.assessmentAttempt.nodeProgress.order },
-      },
-      orderBy: { order: "asc" },
-    });
-    if (nextNode?.status === "LOCKED") {
-      await tx.userNodeProgress.update({ where: { id: nextNode.id }, data: { status: "ACTIVE" } });
-    }
+    if (!completed.count) return { completedNow: false, peerResult: null, isPathCompleted: false };
+    const progression = await advanceProgressionAfterNodeMastery(
+      tx,
+      stage.assessmentAttempt.userPathId,
+      stage.assessmentAttempt.userPath.pathId,
+      stage.assessmentAttempt.nodeProgress,
+    );
     const peerResult = peerContext
       ? await recordProgressPeerEffects(
           tx,
@@ -393,14 +390,14 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
           totalNodes,
         )
       : null;
-    return { completedNow: true, peerResult };
+    return { completedNow: true, peerResult, isPathCompleted: progression.isPathCompleted };
   });
 
   if (outcome.peerResult) {
     const roleId = stage.assessmentAttempt.userPath.path.roleId;
     broadcastToRole(roleId, "feed.created", { activityId: outcome.peerResult.activity.id });
     broadcastToRole(roleId, "leaderboard.updated", { userId });
-    if (outcome.peerResult.becameAlumni) {
+    if (outcome.isPathCompleted) {
       broadcastToRole(roleId, "alumni.updated", { userId, pathId: stage.assessmentAttempt.userPath.pathId, completedAt: new Date().toISOString() });
     }
     if (outcome.peerResult.milestone) {

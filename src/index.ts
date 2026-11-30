@@ -12,6 +12,7 @@ import notificationRouter from './Routes/notificationRoute'
 import pushRouter from './Routes/pushRoute'
 import assessmentRouter from './Routes/assessmentRoute'
 import assessmentStageAttemptRouter from './Routes/assessmentStageAttemptRoute'
+import projectRouter from './Routes/projectRoute'
 import { verifyAccessToken } from './middlewares/authMiddleware'
 import { adminAuth } from './middlewares/adminAuthMiddleware'
 import { processOutboxBatch } from './services/notificationService'
@@ -70,7 +71,7 @@ app.post('/admin/outbox/process', verifyAccessToken, adminAuth, async (_req: Req
   }
 });
 
-// Connect auth routes
+// Connect auth routes 
 app.use('/auth', authRoute);
 app.use('/roles', roleRouter)
 app.use('/admin', adminRouter)
@@ -81,6 +82,7 @@ app.use('/notifications', notificationRouter)
 app.use('/push', pushRouter)
 app.use('/assessments', assessmentRouter)
 app.use('/assessment-stage-attempts', assessmentStageAttemptRouter)
+app.use('/projects', projectRouter)
 
 app.get('/', (req: Request, res: Response) => {
     res.json({ message: 'TypeScript backend server is running successfully!' });

@@ -138,3 +138,37 @@ it("technology completion notifies peers and excludes the learner", async () => 
     select: { userId: true },
   });
 });
+
+it("classifyRoleUsers keeps learners out of Alumni until required path projects are approved", () => {
+  const users: RolePeerUser[] = [
+    {
+      id: "waiting-on-project",
+      studentProfile: profile("Meera"),
+      userPaths: [{
+        isActive: true,
+        path: { id: "mern", title: "MERN", pathProjects: [{ id: "pp-fs0" }] },
+        nodes: [{ status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") }],
+        projectProgress: [{ pathProjectId: "pp-fs0", status: "SUBMITTED", approvedAt: null }],
+      }],
+    },
+    {
+      id: "project-approved",
+      studentProfile: profile("Kabir"),
+      userPaths: [{
+        isActive: true,
+        path: { id: "mern", title: "MERN", pathProjects: [{ id: "pp-fs0" }] },
+        nodes: [{ status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") }],
+        projectProgress: [{
+          pathProjectId: "pp-fs0",
+          status: "APPROVED",
+          approvedAt: new Date("2026-08-20T00:00:00.000Z"),
+        }],
+      }],
+    },
+  ];
+
+  const result = classifyRoleUsers(users);
+  expect(result.learners.map((user) => user.id)).toEqual(["waiting-on-project"]);
+  expect(result.alumni.map((user) => user.id)).toEqual(["project-approved"]);
+  expect(result.alumni[0]?.alumniSince?.toISOString()).toBe("2026-08-20T00:00:00.000Z");
+});

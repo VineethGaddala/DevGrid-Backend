@@ -37,9 +37,11 @@ const notificationCategoryEnabled = (
   preference: {
     cheersPush: boolean;
     milestonesPush: boolean;
+    projectsPush: boolean;
   },
 ) => {
   if (type === "CHEER") return preference.cheersPush;
+  if (type === "PROJECT") return preference.projectsPush;
   return preference.milestonesPush;
 };
 
@@ -73,6 +75,7 @@ export const deliverPushNotification = async (notificationId: string) => {
               pushEnabled: true,
               cheersPush: true,
               milestonesPush: true,
+              projectsPush: true,
             },
           },
           pushSubscriptions: {

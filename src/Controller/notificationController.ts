@@ -47,7 +47,7 @@ export const markNotificationRead = async (req: Request, res: Response) => {
 export const updateNotificationPreferences = async (req: Request, res: Response) => {
   const userId = getUserId(req, res);
   if (!userId) return;
-  const allowedBooleans = ["pushEnabled", "cheersPush", "milestonesPush"] as const;
+  const allowedBooleans = ["pushEnabled", "cheersPush", "milestonesPush", "projectsPush"] as const;
   const data: Record<string, boolean> = {};
 
   for (const key of allowedBooleans) {

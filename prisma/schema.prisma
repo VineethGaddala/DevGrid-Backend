@@ -52,6 +52,10 @@ model User {
   assessmentAttempts     AssessmentAttempt[]
   assessmentsCreated     ResourceAssessment[]    @relation("AssessmentCreator")
   assessmentsPublished   ResourceAssessment[]    @relation("AssessmentPublisher")
+  projectsCreated        Project[]               @relation("ProjectCreator")
+  projectSubmissions     ProjectSubmission[]     @relation("ProjectSubmitter")
+  projectSubmissionsReviewed ProjectSubmission[] @relation("SubmissionReviewer")
+  projectProgressApproved UserProjectProgress[]  @relation("ProjectProgressApprover")
 
   @@index([role])
   @@index([isActive])
@@ -128,6 +132,7 @@ model Path {
   // normalized node library. Admin writes always rebuild it from pathNodes.
   technologiesJson Json @default("[]")
   pathNodes        PathNode[]
+  pathProjects     PathProject[]
 
   userPaths           UserPath[]
 
@@ -148,6 +153,7 @@ model LearningNode {
   technologies String[]
   resources    LearningResource[]
   pathLinks    PathNode[]
+  pathProjects PathProject[]
   createdAt    DateTime           @default(now())
   updatedAt    DateTime           @updatedAt
 
@@ -205,6 +211,8 @@ model UserPath {
 
   nodes              UserNodeProgress[]
   assessmentAttempts AssessmentAttempt[]
+  projectProgress    UserProjectProgress[]
+  projectSubmissions ProjectSubmission[]
 
   @@unique([userId, pathId]) // A user can only be on a path once
   @@index([userId, isActive])
@@ -382,6 +390,7 @@ enum CheerTemplate {
 enum NotificationType {
   CHEER
   MILESTONE
+  PROJECT
 }
 
 enum OutboxStatus {
@@ -446,6 +455,7 @@ model NotificationPreference {
   pushEnabled     Boolean  @default(false)
   cheersPush      Boolean  @default(true)
   milestonesPush  Boolean  @default(true)
+  projectsPush    Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -485,4 +495,164 @@ model OutboxJob {
   updatedAt   DateTime     @updatedAt
 
   @@index([status, availableAt])
+}
+
+//- PHASE 2: CORE PROJECT INFRASTRUCTURE MODELS -//
+
+enum ProjectStage {
+  FS_0
+  FS_1
+}
+
+enum ProjectMode {
+  INDIVIDUAL
+  GROUP
+}
+
+enum ProjectStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum UserProjectStatus {
+  LOCKED
+  NOT_SUBMITTED
+  SUBMITTED
+  UNDER_REVIEW
+  CHANGES_REQUESTED
+  RESUBMITTED
+  APPROVED
+}
+
+enum ProjectSubmissionStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  CHANGES_REQUESTED
+  RESUBMITTED
+  APPROVED
+}
+
+enum RepoVerificationStatus {
+  VERIFIED
+  UNVERIFIED_UNAVAILABLE
+}
+
+model Project {
+  id                             String        @id @default(uuid())
+  slug                           String        @unique
+  title                          String
+  description                    String        @db.Text
+  problemStatement               String        @db.Text
+  learningObjectivesJson         Json          @default("[]")
+  prerequisitesJson              Json          @default("[]")
+  functionalRequirementsJson     Json          @default("[]")
+  technicalRequirementsJson      Json          @default("[]")
+  constraintsJson                Json          @default("[]")
+  expectedDeliverablesJson       Json          @default("[]")
+  evaluationRubricJson           Json          @default("[]")
+  referenceResourcesJson         Json          @default("[]")
+  submissionInstructions         String        @db.Text
+  stage                          ProjectStage
+  mode                           ProjectMode   @default(INDIVIDUAL)
+  status                         ProjectStatus @default(DRAFT)
+  isAiReviewPilot                Boolean       @default(false)
+  requiresGitHubActionsEvidence  Boolean       @default(false)
+  createdById                    String
+  createdAt                      DateTime      @default(now())
+  updatedAt                      DateTime      @updatedAt
+
+  createdBy    User                  @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  pathLinks    PathProject[]
+  userProgress UserProjectProgress[]
+  submissions  ProjectSubmission[]
+
+  @@index([stage, status])
+  @@index([status])
+}
+
+model PathProject {
+  id                              String       @id @default(uuid())
+  pathId                          String
+  projectId                       String
+  nodeId                          String?
+  order                           Int
+  stage                           ProjectStage
+  isProgressionRequirement        Boolean      @default(true)
+  requireNodeAssessmentBeforeSubmit Boolean    @default(false)
+  createdAt                       DateTime     @default(now())
+  updatedAt                       DateTime     @updatedAt
+
+  path         Path                  @relation(fields: [pathId], references: [id], onDelete: Cascade)
+  project      Project               @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  node         LearningNode?         @relation(fields: [nodeId], references: [id], onDelete: SetNull)
+  userProgress UserProjectProgress[]
+  submissions  ProjectSubmission[]
+
+  @@unique([pathId, projectId])
+  @@unique([pathId, order])
+  @@index([pathId, nodeId])
+  @@index([projectId])
+}
+
+model UserProjectProgress {
+  id                 String            @id @default(uuid())
+  userPathId         String
+  pathProjectId      String
+  projectId          String
+  status             UserProjectStatus @default(LOCKED)
+  latestSubmissionId String?           @unique
+  approvedAt         DateTime?
+  approvedById       String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  userPath         UserPath            @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+  pathProject      PathProject         @relation(fields: [pathProjectId], references: [id], onDelete: Cascade)
+  project          Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  approvedBy       User?               @relation("ProjectProgressApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  latestSubmission ProjectSubmission?  @relation("LatestProjectSubmission", fields: [latestSubmissionId], references: [id], onDelete: SetNull)
+  submissions      ProjectSubmission[] @relation("ProgressSubmissions")
+
+  @@unique([userPathId, pathProjectId])
+  @@index([userPathId, status])
+  @@index([projectId])
+}
+
+model ProjectSubmission {
+  id                     String                  @id @default(uuid())
+  userId                 String
+  userPathId             String
+  pathProjectId          String
+  projectId              String
+  progressId             String
+  version                Int
+  repositoryUrl          String
+  repoOwner              String
+  repoName               String
+  branchName             String?
+  commitSha              String?
+  repoVerificationStatus RepoVerificationStatus  @default(UNVERIFIED_UNAVAILABLE)
+  repoMetadataJson       Json?
+  liveUrl                String?
+  notes                  String?                 @db.Text
+  status                 ProjectSubmissionStatus @default(SUBMITTED)
+  decisionNote           String?                 @db.Text
+  reviewedById           String?
+  reviewedAt             DateTime?
+  submittedAt            DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+
+  user            User                 @relation("ProjectSubmitter", fields: [userId], references: [id], onDelete: Cascade)
+  userPath        UserPath             @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+  pathProject     PathProject          @relation(fields: [pathProjectId], references: [id], onDelete: Cascade)
+  project         Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  progress        UserProjectProgress  @relation("ProgressSubmissions", fields: [progressId], references: [id], onDelete: Cascade)
+  reviewedBy      User?                @relation("SubmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  latestForProgress UserProjectProgress? @relation("LatestProjectSubmission")
+
+  @@unique([progressId, version])
+  @@index([userId, projectId, submittedAt])
+  @@index([status, submittedAt])
+  @@index([pathProjectId])
 }

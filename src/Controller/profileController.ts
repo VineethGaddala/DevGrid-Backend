@@ -52,6 +52,13 @@ export const getMyProfile = async (req: Request, res: Response) => {
                 order: true,
               },
             },
+            projectProgress: {
+              where: { project: { status: "PUBLISHED" } },
+              select: {
+                status: true,
+                project: { select: { title: true } },
+              },
+            },
           },
         },
         competitionActivities: {
@@ -65,6 +72,11 @@ export const getMyProfile = async (req: Request, res: Response) => {
 
     const activePath = user.userPaths[0] ?? null;
     const progress = activePath ? calculateProgress(activePath.nodes) : null;
+    const projectTotal = activePath?.projectProgress.length ?? 0;
+    const projectApproved = activePath?.projectProgress.filter((item) => item.status === "APPROVED").length ?? 0;
+    const activeProject = activePath?.projectProgress.find((item) =>
+      item.status !== "LOCKED" && item.status !== "APPROVED"
+    ) ?? null;
     const completedTechnologies = activePath
       ? activePath.nodes
           .filter((technology) => technology.status === "COMPLETED")
@@ -123,6 +135,11 @@ export const getMyProfile = async (req: Request, res: Response) => {
             percentage: progress.percentage,
             currentTechnology: currentTechnology?.nodeTitle ?? null,
             completedTechnologies,
+            projects: {
+              approved: projectApproved,
+              total: projectTotal,
+              activeProjectTitle: activeProject?.project.title ?? null,
+            },
           }
         : null,
       community: peerSummary
