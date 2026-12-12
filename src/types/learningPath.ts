@@ -1,4 +1,5 @@
 export type LearningResourceType = "VIDEO" | "ARTICLE" | "DOCUMENTATION";
+export type LearningNodeType = "LESSON" | "PROJECT";
 
 export interface LearningResource {
   id: string;
@@ -8,9 +9,26 @@ export interface LearningResource {
   isPrimary: boolean;
 }
 
+export interface LearningNodeProjectSummary {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  stage: "FS_0" | "FS_1";
+  mode: "INDIVIDUAL" | "GROUP";
+  status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
+  roleId: string | null;
+  isAiReviewPilot: boolean;
+  requiresGitHubActionsEvidence: boolean;
+}
+
 export interface LearningNode {
   id: string;
   order: number;
+  nodeType: LearningNodeType;
+  projectId?: string | null;
+  isProgressionRequirement?: boolean;
+  project?: LearningNodeProjectSummary | null;
   title: string;
   icon: string;
   technologies: string[];

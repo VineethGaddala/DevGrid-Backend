@@ -16,15 +16,22 @@ const profile = (firstName: string) => ({
   avatarUrl: null,
 });
 
-it("calculateProgress normalizes completed technologies by path size", () => {
+it("calculateProgress normalizes completed required milestones and ignores optional projects", () => {
   expect(
     calculateProgress([
-      { status: "COMPLETED" },
-      { status: "ACTIVE" },
-      { status: "COMPLETED" },
-      { status: "LOCKED" },
+      { status: "COMPLETED", isProgressionRequirement: true },
+      { status: "ACTIVE", isProgressionRequirement: true },
+      { status: "COMPLETED", isProgressionRequirement: true },
+      { status: "LOCKED", isProgressionRequirement: true },
+      { status: "LOCKED", isProgressionRequirement: false },
     ]),
   ).toEqual({ completed: 2, total: 4, percentage: 50 });
+  expect(
+    calculateProgress([
+      { status: "COMPLETED", isProgressionRequirement: true },
+      { status: "ACTIVE", isProgressionRequirement: false },
+    ]),
+  ).toEqual({ completed: 1, total: 1, percentage: 100 });
   expect(calculateProgress([])).toEqual({ completed: 0, total: 0, percentage: 0 });
 });
 
@@ -141,16 +148,20 @@ it("technology completion notifies peers and excludes the learner", async () => 
   });
 });
 
-it("classifyRoleUsers keeps learners out of Alumni until required path projects are approved", () => {
+it("classifyRoleUsers keeps learners out of Alumni until required project nodes are approved", () => {
   const users: RolePeerUser[] = [
     {
       id: "waiting-on-project",
       studentProfile: profile("Meera"),
       userPaths: [{
         isActive: true,
-        path: { id: "mern", title: "MERN", pathProjects: [{ id: "pp-fs0" }] },
-        nodes: [{ status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") }],
-        projectProgress: [{ pathProjectId: "pp-fs0", status: "SUBMITTED", approvedAt: null }],
+        path: { id: "mern", title: "MERN", requiredProjectNodeIds: ["node-fs0"] },
+        nodes: [
+          { nodeId: "node-1", status: "COMPLETED", isProgressionRequirement: true, completedAt: new Date("2026-08-18T00:00:00.000Z") },
+          { nodeId: "node-fs0", status: "ACTIVE", isProgressionRequirement: true, completedAt: null },
+          { nodeId: "node-opt", status: "LOCKED", isProgressionRequirement: false, completedAt: null },
+        ],
+        projectProgress: [{ nodeId: "node-fs0", status: "SUBMITTED", approvedAt: null }],
       }],
     },
     {
@@ -158,10 +169,14 @@ it("classifyRoleUsers keeps learners out of Alumni until required path projects 
       studentProfile: profile("Kabir"),
       userPaths: [{
         isActive: true,
-        path: { id: "mern", title: "MERN", pathProjects: [{ id: "pp-fs0" }] },
-        nodes: [{ status: "COMPLETED", completedAt: new Date("2026-08-18T00:00:00.000Z") }],
+        path: { id: "mern", title: "MERN", requiredProjectNodeIds: ["node-fs0"] },
+        nodes: [
+          { nodeId: "node-1", status: "COMPLETED", isProgressionRequirement: true, completedAt: new Date("2026-08-18T00:00:00.000Z") },
+          { nodeId: "node-fs0", status: "COMPLETED", isProgressionRequirement: true, completedAt: new Date("2026-08-20T00:00:00.000Z") },
+          { nodeId: "node-opt", status: "ACTIVE", isProgressionRequirement: false, completedAt: null },
+        ],
         projectProgress: [{
-          pathProjectId: "pp-fs0",
+          nodeId: "node-fs0",
           status: "APPROVED",
           approvedAt: new Date("2026-08-20T00:00:00.000Z"),
         }],
@@ -171,6 +186,7 @@ it("classifyRoleUsers keeps learners out of Alumni until required path projects 
 
   const result = classifyRoleUsers(users);
   expect(result.learners.map((user) => user.id)).toEqual(["waiting-on-project"]);
+  expect(result.learners[0]?.percentage).toBe(50);
   expect(result.alumni.map((user) => user.id)).toEqual(["project-approved"]);
   expect(result.alumni[0]?.alumniSince?.toISOString()).toBe("2026-08-20T00:00:00.000Z");
 });

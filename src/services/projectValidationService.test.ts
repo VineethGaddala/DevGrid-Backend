@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   isValidUuid,
-  normalizePathProjectsInput,
   normalizeProjectInput,
   normalizeSupportedStage,
   PROJECT_INPUT_LIMITS,
   ProjectValidationError,
   validateOptionalLiveUrl,
 } from "./projectValidationService";
+import { LearningNodeValidationError, normalizeLearningNodes } from "./learningNodeService";
 
 const baseProject = {
   title: "General E-commerce Application",
@@ -49,30 +49,34 @@ describe("projectValidationService", () => {
     expect(() => validateOptionalLiveUrl("https://192.168.1.10")).toThrow(ProjectValidationError);
   });
 
-  it("validates path-project associations and rejects duplicate projects or orders", () => {
-    const id1 = "11111111-1111-4111-8111-111111111111";
-    const id2 = "22222222-2222-4222-8222-222222222222";
-    const nodeId = "33333333-3333-4333-8333-333333333333";
+  it("validates project nodes in learning paths and rejects placing a project node first", () => {
+    const proj1 = "11111111-1111-4111-8111-111111111111";
+    const proj2 = "22222222-2222-4222-8222-222222222222";
 
-    const parsed = normalizePathProjectsInput([
-      { projectId: id2, nodeId: null, order: 2, stage: "FS_1" },
-      { projectId: id1, nodeId, order: 1, stage: "FS_0" },
+    const parsed = normalizeLearningNodes([
+      { nodeType: "LESSON", title: "React", technologies: ["React"], order: 1 },
+      { nodeType: "PROJECT", projectId: proj1, order: 2, isProgressionRequirement: true },
+      { nodeType: "PROJECT", projectId: proj2, order: 3, isProgressionRequirement: false },
     ]);
-    expect(parsed.map((item) => item.order)).toEqual([1, 2]);
+    expect(parsed.map((n) => n.nodeType)).toEqual(["LESSON", "PROJECT", "PROJECT"]);
+    expect(parsed[2]?.isProgressionRequirement).toBe(false);
 
+    // Rejects placing a PROJECT node at position 1
     expect(() =>
-      normalizePathProjectsInput([
-        { projectId: id1, nodeId: null, order: 1, stage: "FS_0" },
-        { projectId: id1, nodeId: null, order: 2, stage: "FS_0" },
+      normalizeLearningNodes([
+        { nodeType: "PROJECT", projectId: proj1, order: 1 },
+        { nodeType: "LESSON", title: "React", technologies: ["React"], order: 2 },
       ]),
-    ).toThrow(ProjectValidationError);
+    ).toThrow(LearningNodeValidationError);
 
+    // Rejects duplicate projectId in the same path
     expect(() =>
-      normalizePathProjectsInput([
-        { projectId: id1, nodeId: null, order: 1, stage: "FS_1" },
-        { projectId: id2, nodeId: null, order: 2, stage: "FS_0" },
+      normalizeLearningNodes([
+        { nodeType: "LESSON", title: "React", technologies: ["React"], order: 1 },
+        { nodeType: "PROJECT", projectId: proj1, order: 2 },
+        { nodeType: "PROJECT", projectId: proj1, order: 3 },
       ]),
-    ).toThrow(ProjectValidationError);
+    ).toThrow(LearningNodeValidationError);
   });
 
   it("validates UUIDs, input length/list bounds, and public https referenceResources", () => {

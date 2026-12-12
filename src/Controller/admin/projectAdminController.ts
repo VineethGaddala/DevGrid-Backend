@@ -6,7 +6,6 @@ import { getPeerContextByUserPathId, PeerUnavailableError, recordProgressPeerEff
 import { advanceProgressionAfterProjectApproval } from "../../services/projectProgressionService";
 import {
   isValidUuid,
-  normalizePathProjectsInput,
   normalizeProjectInput,
   normalizeSupportedStage,
   PROJECT_STATUSES,
@@ -58,52 +57,71 @@ const serializeAdminProject = (project: {
   stage: ProjectStage;
   mode: string;
   status: ProjectStatus;
+  roleId: string | null;
+  role?: { id: string; title: string } | null;
   isAiReviewPilot: boolean;
   requiresGitHubActionsEvidence: boolean;
   createdAt: Date;
   updatedAt: Date;
-  _count?: { pathLinks: number; submissions: number };
-  pathLinks?: Array<{
+  _count?: { submissions: number };
+  learningNodes?: Array<{
     id: string;
-    pathId: string;
-    nodeId: string | null;
-    order: number;
-    isProgressionRequirement: boolean;
-    path: { id: string; title: string };
-    node: { id: string; title: string } | null;
+    pathLinks: Array<{
+      pathId: string;
+      order: number;
+      isProgressionRequirement: boolean;
+      path: { id: string; title: string };
+    }>;
   }>;
-}) => ({
-  id: project.id,
-  slug: project.slug,
-  title: project.title,
-  description: project.description,
-  problemStatement: project.problemStatement,
-  learningObjectives: project.learningObjectivesJson,
-  prerequisites: project.prerequisitesJson,
-  functionalRequirements: project.functionalRequirementsJson,
-  technicalRequirements: project.technicalRequirementsJson,
-  constraints: project.constraintsJson,
-  expectedDeliverables: project.expectedDeliverablesJson,
-  evaluationRubric: project.evaluationRubricJson,
-  referenceResources: project.referenceResourcesJson,
-  submissionInstructions: project.submissionInstructions,
-  stage: project.stage,
-  mode: project.mode,
-  status: project.status,
-  isAiReviewPilot: project.isAiReviewPilot,
-  requiresGitHubActionsEvidence: project.requiresGitHubActionsEvidence,
-  createdAt: project.createdAt,
-  updatedAt: project.updatedAt,
-  ...(project._count ? { counts: project._count } : {}),
-  ...(project.pathLinks
-    ? {
-        pathLinks: project.pathLinks.map((link) => ({
-          ...link,
+}) => {
+  const pathLinks = project.learningNodes
+    ? project.learningNodes.flatMap((node) =>
+        node.pathLinks.map((link) => ({
+          nodeId: node.id,
+          pathId: link.pathId,
+          order: link.order,
           stage: project.stage,
+          isProgressionRequirement: link.isProgressionRequirement,
+          path: link.path,
         })),
-      }
-    : {}),
-});
+      )
+    : undefined;
+
+  return {
+    id: project.id,
+    slug: project.slug,
+    title: project.title,
+    description: project.description,
+    problemStatement: project.problemStatement,
+    learningObjectives: project.learningObjectivesJson,
+    prerequisites: project.prerequisitesJson,
+    functionalRequirements: project.functionalRequirementsJson,
+    technicalRequirements: project.technicalRequirementsJson,
+    constraints: project.constraintsJson,
+    expectedDeliverables: project.expectedDeliverablesJson,
+    evaluationRubric: project.evaluationRubricJson,
+    referenceResources: project.referenceResourcesJson,
+    submissionInstructions: project.submissionInstructions,
+    stage: project.stage,
+    mode: project.mode,
+    status: project.status,
+    roleId: project.roleId,
+    ...(project.role !== undefined ? { role: project.role } : {}),
+    isAiReviewPilot: project.isAiReviewPilot,
+    requiresGitHubActionsEvidence: project.requiresGitHubActionsEvidence,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    ...(project._count || pathLinks
+      ? {
+          counts: {
+            pathLinks: pathLinks ? pathLinks.length : 0,
+            submissions: project._count?.submissions ?? 0,
+          },
+        }
+      : {}),
+    ...(pathLinks ? { pathLinks } : {}),
+  };
+};
 
 const pagination = (req: Request) => {
   const requestedPage = Number(req.query.page ?? 1);
@@ -125,16 +143,30 @@ export const listProjects = async (req: Request, res: Response) => {
   try {
     const rawStage = typeof req.query.stage === "string" ? req.query.stage.trim() : "";
     const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const rawRoleId = typeof req.query.roleId === "string" ? req.query.roleId.trim() : "";
+    const includeShared = req.query.includeShared === "true";
     const { page, limit } = pagination(req);
 
     const stage = rawStage ? normalizeSupportedStage(rawStage) : undefined;
     if (rawStatus && !PROJECT_STATUSES.has(rawStatus as ProjectStatus)) {
       return sendError(res, 422, "Invalid project status filter.", "INVALID_PROJECT_STATUS");
     }
+    if (rawRoleId && rawRoleId !== "SHARED" && !isValidUuid(rawRoleId)) {
+      return sendError(res, 400, "Valid Role ID filter is required.", "INVALID_ROLE_ID");
+    }
 
-    const where = {
+    const roleWhere: Prisma.ProjectWhereInput = rawRoleId === "SHARED"
+      ? { roleId: null }
+      : rawRoleId
+        ? includeShared
+          ? { OR: [{ roleId: rawRoleId }, { roleId: null }] }
+          : { roleId: rawRoleId }
+        : {};
+
+    const where: Prisma.ProjectWhereInput = {
       ...(stage ? { stage } : {}),
       ...(rawStatus ? { status: rawStatus as ProjectStatus } : {}),
+      ...roleWhere,
     };
 
     const [total, projects] = await Promise.all([
@@ -145,12 +177,20 @@ export const listProjects = async (req: Request, res: Response) => {
         skip: (page - 1) * limit,
         take: limit,
         include: {
-          _count: { select: { pathLinks: true, submissions: true } },
-          pathLinks: {
-            orderBy: { order: "asc" },
-            include: {
-              path: { select: { id: true, title: true } },
-              node: { select: { id: true, title: true } },
+          role: { select: { id: true, title: true } },
+          _count: { select: { submissions: true } },
+          learningNodes: {
+            select: {
+              id: true,
+              pathLinks: {
+                orderBy: { order: "asc" },
+                select: {
+                  pathId: true,
+                  order: true,
+                  isProgressionRequirement: true,
+                  path: { select: { id: true, title: true } },
+                },
+              },
             },
           },
         },
@@ -178,12 +218,20 @@ export const getProjectById = async (req: Request, res: Response) => {
     const project = await prisma.project.findUnique({
       where: { id },
       include: {
-        _count: { select: { pathLinks: true, submissions: true } },
-        pathLinks: {
-          orderBy: { order: "asc" },
-          include: {
-            path: { select: { id: true, title: true } },
-            node: { select: { id: true, title: true } },
+        role: { select: { id: true, title: true } },
+        _count: { select: { submissions: true } },
+        learningNodes: {
+          select: {
+            id: true,
+            pathLinks: {
+              orderBy: { order: "asc" },
+              select: {
+                pathId: true,
+                order: true,
+                isProgressionRequirement: true,
+                path: { select: { id: true, title: true } },
+              },
+            },
           },
         },
       },
@@ -202,6 +250,11 @@ export const createProject = async (req: Request, res: Response) => {
 
   try {
     const input = normalizeProjectInput(req.body);
+    if (input.roleId) {
+      const role = await prisma.role.findUnique({ where: { id: input.roleId }, select: { id: true } });
+      if (!role) return sendError(res, 404, "Selected role was not found.", "ROLE_NOT_FOUND");
+    }
+
     const created = await prisma.project.create({
       data: {
         slug: input.slug,
@@ -220,10 +273,12 @@ export const createProject = async (req: Request, res: Response) => {
         stage: input.stage,
         mode: input.mode,
         status: input.status,
+        roleId: input.roleId,
         isAiReviewPilot: input.isAiReviewPilot,
         requiresGitHubActionsEvidence: input.requiresGitHubActionsEvidence,
         createdById: userId,
       },
+      include: { role: { select: { id: true, title: true } } },
     });
     return res.status(201).json(serializeAdminProject(created));
   } catch (error: unknown) {
@@ -247,41 +302,61 @@ export const updateProject = async (req: Request, res: Response) => {
     if (!existing) return sendError(res, 404, "Project not found.", "PROJECT_NOT_FOUND");
 
     const input = normalizeProjectInput(req.body);
+    if (input.roleId) {
+      const role = await prisma.role.findUnique({ where: { id: input.roleId }, select: { id: true } });
+      if (!role) return sendError(res, 404, "Selected role was not found.", "ROLE_NOT_FOUND");
+    }
+
     if (existing.stage !== input.stage) {
-      const linkCount = await prisma.pathProject.count({ where: { projectId: id } });
+      const linkCount = await prisma.pathNode.count({ where: { node: { projectId: id } } });
       if (linkCount > 0) {
         return sendError(
           res,
           409,
-          "Cannot change stage while this project is attached to one or more learning paths.",
+          "Cannot change stage while this project is placed in one or more learning paths.",
           "PROJECT_STAGE_IN_USE",
           { linkCount },
         );
       }
     }
-    const updated = await prisma.project.update({
-      where: { id },
-      data: {
-        slug: input.slug,
-        title: input.title,
-        description: input.description,
-        problemStatement: input.problemStatement,
-        learningObjectivesJson: inputJson(input.learningObjectives),
-        prerequisitesJson: inputJson(input.prerequisites),
-        functionalRequirementsJson: inputJson(input.functionalRequirements),
-        technicalRequirementsJson: inputJson(input.technicalRequirements),
-        constraintsJson: inputJson(input.constraints),
-        expectedDeliverablesJson: inputJson(input.expectedDeliverables),
-        evaluationRubricJson: inputJson(input.evaluationRubric),
-        referenceResourcesJson: inputJson(input.referenceResources),
-        submissionInstructions: input.submissionInstructions,
-        stage: input.stage,
-        mode: input.mode,
-        status: input.status,
-        isAiReviewPilot: input.isAiReviewPilot,
-        requiresGitHubActionsEvidence: input.requiresGitHubActionsEvidence,
-      },
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.project.update({
+        where: { id },
+        data: {
+          slug: input.slug,
+          title: input.title,
+          description: input.description,
+          problemStatement: input.problemStatement,
+          learningObjectivesJson: inputJson(input.learningObjectives),
+          prerequisitesJson: inputJson(input.prerequisites),
+          functionalRequirementsJson: inputJson(input.functionalRequirements),
+          technicalRequirementsJson: inputJson(input.technicalRequirements),
+          constraintsJson: inputJson(input.constraints),
+          expectedDeliverablesJson: inputJson(input.expectedDeliverables),
+          evaluationRubricJson: inputJson(input.evaluationRubric),
+          referenceResourcesJson: inputJson(input.referenceResources),
+          submissionInstructions: input.submissionInstructions,
+          stage: input.stage,
+          mode: input.mode,
+          status: input.status,
+          roleId: input.roleId,
+          isAiReviewPilot: input.isAiReviewPilot,
+          requiresGitHubActionsEvidence: input.requiresGitHubActionsEvidence,
+        },
+        include: { role: { select: { id: true, title: true } } },
+      });
+
+      if (existing.title !== input.title) {
+        await tx.learningNode.updateMany({
+          where: { projectId: id, nodeType: "PROJECT" },
+          data: { title: input.title },
+        });
+      }
+
+      return saved;
     });
+
     return res.json(serializeAdminProject(updated));
   } catch (error: unknown) {
     if (error instanceof ProjectValidationError) {
@@ -301,19 +376,22 @@ export const deleteProject = async (req: Request, res: Response) => {
 
   try {
     const [linkCount, submissionCount] = await Promise.all([
-      prisma.pathProject.count({ where: { projectId: id } }),
+      prisma.pathNode.count({ where: { node: { projectId: id } } }),
       prisma.projectSubmission.count({ where: { projectId: id } }),
     ]);
     if (linkCount > 0 || submissionCount > 0) {
       return sendError(
         res,
         409,
-        "Projects linked to learning paths or submissions cannot be deleted. Archive the project instead.",
+        "Projects placed in learning paths or with submissions cannot be deleted. Archive the project instead.",
         "PROJECT_IN_USE",
         { linkCount, submissionCount },
       );
     }
-    await prisma.project.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.learningNode.deleteMany({ where: { projectId: id, nodeType: "PROJECT" } });
+      await tx.project.delete({ where: { id } });
+    });
     return res.status(204).send();
   } catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2025") {
@@ -321,215 +399,6 @@ export const deleteProject = async (req: Request, res: Response) => {
     }
     console.error("Failed to delete project:", error);
     return sendError(res, 500, "Could not delete project.", "PROJECT_DELETE_FAILED");
-  }
-};
-
-export const getPathProjects = async (req: Request, res: Response) => {
-  const pathId = typeof req.params.pathId === "string" ? req.params.pathId.trim() : "";
-  if (!isValidUuid(pathId)) return sendError(res, 400, "Valid Path ID is required.", "INVALID_PATH_ID");
-
-  try {
-    const path = await prisma.path.findUnique({
-      where: { id: pathId },
-      select: {
-        id: true,
-        title: true,
-        roleId: true,
-        pathNodes: {
-          orderBy: { order: "asc" },
-          include: { node: { select: { id: true, title: true } } },
-        },
-        pathProjects: {
-          orderBy: { order: "asc" },
-          include: {
-            project: { select: { id: true, slug: true, title: true, stage: true, status: true, mode: true, isAiReviewPilot: true } },
-            node: { select: { id: true, title: true } },
-            _count: { select: { submissions: true } },
-          },
-        },
-      },
-    });
-    if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-
-    const availableProjects = await prisma.project.findMany({
-      where: { status: { not: "ARCHIVED" } },
-      orderBy: [{ stage: "asc" }, { title: "asc" }],
-      select: { id: true, slug: true, title: true, stage: true, status: true, mode: true, isAiReviewPilot: true },
-    });
-
-    return res.json({
-      path: {
-        id: path.id,
-        title: path.title,
-        roleId: path.roleId,
-        nodes: path.pathNodes.map((link) => ({
-          id: link.node.id,
-          title: link.node.title,
-          order: link.order,
-        })),
-      },
-      pathProjects: path.pathProjects.map((item) => ({
-        id: item.id,
-        projectId: item.projectId,
-        nodeId: item.nodeId,
-        order: item.order,
-        stage: item.project.stage,
-        isProgressionRequirement: item.isProgressionRequirement,
-        requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
-        submissionCount: item._count.submissions,
-        project: item.project,
-        node: item.node,
-      })),
-      availableProjects,
-    });
-  } catch (error) {
-    console.error("Failed to fetch path projects:", error);
-    return sendError(res, 500, "Could not load path projects.", "PATH_PROJECTS_FETCH_FAILED");
-  }
-};
-
-export const syncPathProjects = async (req: Request, res: Response) => {
-  const pathId = typeof req.params.pathId === "string" ? req.params.pathId.trim() : "";
-  if (!isValidUuid(pathId)) return sendError(res, 400, "Valid Path ID is required.", "INVALID_PATH_ID");
-
-  try {
-    const path = await prisma.path.findUnique({
-      where: { id: pathId },
-      include: {
-        pathNodes: { select: { nodeId: true } },
-        pathProjects: {
-          include: { _count: { select: { submissions: true } } },
-        },
-      },
-    });
-    if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-
-    const desired = normalizePathProjectsInput(req.body?.projects);
-    const validNodeIds = new Set(path.pathNodes.map((link) => link.nodeId));
-    for (const item of desired) {
-      if (item.nodeId && !validNodeIds.has(item.nodeId)) {
-        return sendError(
-          res,
-          422,
-          "Selected learning node does not belong to this learning path.",
-          "INVALID_PATH_NODE",
-          { nodeId: item.nodeId },
-        );
-      }
-    }
-
-    if (desired.length) {
-      const projects = await prisma.project.findMany({
-        where: { id: { in: desired.map((item) => item.projectId) } },
-        select: { id: true, status: true, stage: true },
-      });
-      if (projects.length !== desired.length) {
-        return sendError(res, 404, "One or more selected projects do not exist.", "PROJECT_NOT_FOUND");
-      }
-      if (projects.some((project) => project.status === "ARCHIVED")) {
-        return sendError(res, 422, "Archived projects cannot be assigned to a learning path.", "ARCHIVED_PROJECT_ASSIGNMENT");
-      }
-      const projectById = new Map(projects.map((project) => [project.id, project]));
-      let seenFs1 = false;
-      for (const item of desired) {
-        const projectStage = projectById.get(item.projectId)?.stage;
-        if (projectStage === "FS_1") {
-          seenFs1 = true;
-        } else if (seenFs1) {
-          return sendError(
-            res,
-            422,
-            "FS_0 projects must be ordered before FS_1 projects.",
-            "INVALID_STAGE_ORDER",
-          );
-        }
-      }
-    }
-
-    const desiredProjectIds = new Set(desired.map((item) => item.projectId));
-    const removedWithSubmissions = path.pathProjects.filter(
-      (existing) => !desiredProjectIds.has(existing.projectId) && existing._count.submissions > 0,
-    );
-    if (removedWithSubmissions.length) {
-      return sendError(
-        res,
-        409,
-        "Projects that already have student submissions cannot be removed from this path.",
-        "PATH_PROJECT_HAS_SUBMISSIONS",
-        { projectIds: removedWithSubmissions.map((item) => item.projectId) },
-      );
-    }
-
-    const existingByProjectId = new Map(path.pathProjects.map((item) => [item.projectId, item]));
-    await prisma.$transaction(async (tx) => {
-      const currentPathNodes = await tx.pathNode.findMany({
-        where: { pathId },
-        select: { nodeId: true },
-      });
-      const currentValidNodeIds = new Set(currentPathNodes.map((link) => link.nodeId));
-      for (const item of desired) {
-        if (item.nodeId && !currentValidNodeIds.has(item.nodeId)) {
-          throw new ProjectValidationError(
-            "Selected learning node does not belong to this learning path.",
-            "INVALID_PATH_NODE",
-            { nodeId: item.nodeId },
-          );
-        }
-      }
-      const toRemove = path.pathProjects.filter((existing) => !desiredProjectIds.has(existing.projectId));
-      if (toRemove.length) {
-        await tx.pathProject.deleteMany({
-          where: { id: { in: toRemove.map((item) => item.id) } },
-        });
-      }
-
-      // Shift retained rows to negative temporary orders so reordering never hits @@unique([pathId, order]).
-      let tempOrder = -1;
-      for (const item of desired) {
-        const existing = existingByProjectId.get(item.projectId);
-        if (existing) {
-          await tx.pathProject.update({
-            where: { id: existing.id },
-            data: { order: tempOrder },
-          });
-          tempOrder -= 1;
-        }
-      }
-
-      for (const item of desired) {
-        const existing = existingByProjectId.get(item.projectId);
-        if (existing) {
-          await tx.pathProject.update({
-            where: { id: existing.id },
-            data: {
-              nodeId: item.nodeId,
-              order: item.order,
-              isProgressionRequirement: item.isProgressionRequirement,
-              requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
-            },
-          });
-        } else {
-          await tx.pathProject.create({
-            data: {
-              pathId,
-              projectId: item.projectId,
-              nodeId: item.nodeId,
-              order: item.order,
-              isProgressionRequirement: item.isProgressionRequirement,
-              requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
-            },
-          });
-        }
-      }
-    });
-
-    return getPathProjects(req, res);
-  } catch (error: unknown) {
-    if (error instanceof ProjectValidationError) {
-      return sendError(res, 422, error.message, error.code, error.details);
-    }
-    console.error("Failed to sync path projects:", error);
-    return sendError(res, 500, "Could not update path project associations.", "PATH_PROJECTS_SYNC_FAILED");
   }
 };
 
@@ -561,7 +430,7 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
     const where = {
       ...(status ? { status: status as ProjectSubmissionStatus } : {}),
       ...(projectId ? { projectId } : {}),
-      ...(pathId ? { pathProject: { pathId } } : {}),
+      ...(pathId ? { userPath: { pathId } } : {}),
     };
 
     const [total, submissions] = await Promise.all([
@@ -580,15 +449,12 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
             },
           },
           project: { select: { id: true, title: true, stage: true, isAiReviewPilot: true } },
-          pathProject: {
+          userPath: {
             select: {
-              id: true,
-              order: true,
-              isProgressionRequirement: true,
               path: { select: { id: true, title: true } },
-              node: { select: { id: true, title: true } },
             },
           },
+          node: { select: { id: true, title: true } },
           progress: { select: { latestSubmissionId: true } },
         },
       }),
@@ -620,7 +486,8 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
             .trim() || item.user.studentProfile?.username || item.user.email,
         },
         project: item.project,
-        pathProject: item.pathProject,
+        path: item.userPath.path,
+        nodeId: item.nodeId,
       })),
       pagination: paginateMeta(total, page, limit),
     });
@@ -673,7 +540,6 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
         include: {
           progress: true,
           project: { select: { id: true, title: true } },
-          pathProject: { select: { id: true, nodeId: true, isProgressionRequirement: true } },
           userPath: { include: { path: { select: { id: true, roleId: true } }, nodes: true } },
         },
       });
@@ -731,8 +597,9 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
         where: { id: submission.id },
       });
 
-      const completedBefore = submission.userPath.nodes.filter((node) => node.status === "COMPLETED").length;
-      const totalNodes = submission.userPath.nodes.length;
+      const requiredNodes = submission.userPath.nodes.filter((node) => node.isProgressionRequirement !== false);
+      const completedBefore = requiredNodes.filter((node) => node.status === "COMPLETED").length;
+      const totalNodes = requiredNodes.length;
 
       let progression: Awaited<ReturnType<typeof advanceProgressionAfterProjectApproval>> | null = null;
       let peerResult: Awaited<ReturnType<typeof recordProgressPeerEffects>> | null = null;
@@ -743,10 +610,10 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
           tx,
           submission.userPathId,
           submission.userPath.path.id,
-          submission.pathProject,
+          submission.nodeId,
         );
 
-        if (progression.completedNode) {
+        if (progression.completedNode && progression.completedNode.isProgressionRequirement) {
           let peerContext: Awaited<ReturnType<typeof getPeerContextByUserPathId>> | null = null;
           try {
             peerContext = await getPeerContextByUserPathId(tx, submission.userPathId);

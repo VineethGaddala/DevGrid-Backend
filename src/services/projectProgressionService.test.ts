@@ -1,188 +1,199 @@
 import { describe, expect, it } from "vitest";
-import { UserProjectStatus } from "../generated/prisma/client";
+import { ProgressStatus, UserProjectStatus } from "../generated/prisma/client";
 import {
   advanceProgressionAfterNodeMastery,
   advanceProgressionAfterProjectApproval,
-  canNodeAdvancePastProjects,
-  evaluateProjectUnlocked,
+  computeSequenceUnlockStates,
   isPathProgressionComplete,
   loadOrSyncUserPathProgress,
   syncProjectProgress,
-  type NodeProgressState,
-  type PathProjectProgressRule,
+  type UnifiedPathNodeRule,
 } from "./projectProgressionService";
 
-const node = (nodeId: string, order: number, status: NodeProgressState["status"]): NodeProgressState => ({
-  id: `np-${nodeId}`,
+const lessonRule = (nodeId: string, order: number): UnifiedPathNodeRule => ({
   nodeId,
-  nodeTitle: `Node ${order}`,
+  nodeType: "LESSON",
   order,
-  status,
+  isProgressionRequirement: true,
+  projectId: null,
+  stage: null,
 });
 
-const pathProject = (overrides: Partial<PathProjectProgressRule> = {}): PathProjectProgressRule => ({
-  id: "pp-1",
-  projectId: "proj-1",
-  nodeId: null,
-  order: 1,
-  stage: "FS_0",
+const projectRule = (
+  nodeId: string,
+  order: number,
+  overrides: Partial<UnifiedPathNodeRule> = {},
+): UnifiedPathNodeRule => ({
+  nodeId,
+  nodeType: "PROJECT",
+  order,
   isProgressionRequirement: true,
-  requireNodeAssessmentBeforeSubmit: false,
+  projectId: `proj-${nodeId}`,
+  stage: "FS_0",
   ...overrides,
 });
 
+const pathNodeRow = (
+  nodeId: string,
+  order: number,
+  nodeType: "LESSON" | "PROJECT",
+  options: { isProgressionRequirement?: boolean; stage?: "FS_0" | "FS_1"; projectId?: string } = {},
+) => ({
+  nodeId,
+  order,
+  isProgressionRequirement: options.isProgressionRequirement ?? true,
+  node: {
+    id: nodeId,
+    title: `Node ${order}`,
+    nodeType,
+    projectId: nodeType === "PROJECT" ? (options.projectId ?? `proj-${nodeId}`) : null,
+    project: nodeType === "PROJECT"
+      ? {
+          id: options.projectId ?? `proj-${nodeId}`,
+          slug: `slug-${nodeId}`,
+          title: `Project ${order}`,
+          description: "Project description",
+          stage: options.stage ?? "FS_0",
+          mode: "INDIVIDUAL" as const,
+          status: "PUBLISHED" as const,
+          isAiReviewPilot: false,
+          requiresGitHubActionsEvidence: false,
+        }
+      : null,
+  },
+});
+
 describe("projectProgressionService", () => {
-  it("unlocks node-linked projects when node is ACTIVE (or COMPLETED when assessment required first)", () => {
-    const reactNode = node("react", 1, "ACTIVE");
-    const map = new Map([["react", reactNode]]);
+  it("unlocks required project only after preceding lesson completes and blocks next lesson until approved", () => {
+    const rules = [
+      lessonRule("n1", 1),
+      projectRule("p1", 2, { isProgressionRequirement: true }),
+      lessonRule("n2", 3),
+    ];
 
+    const whileLessonActive = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([["n1", "ACTIVE"], ["p1", "LOCKED"], ["n2", "LOCKED"]]),
+      new Map<string, UserProjectStatus>([["p1", "LOCKED"]]),
+    );
+    expect([...whileLessonActive.shouldUnlockNodeIds]).toEqual([]);
+    expect([...whileLessonActive.shouldUnlockProjectNodeIds]).toEqual([]);
+
+    const afterLessonMastered = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([["n1", "COMPLETED"], ["p1", "LOCKED"], ["n2", "LOCKED"]]),
+      new Map<string, UserProjectStatus>([["p1", "LOCKED"]]),
+    );
+    expect([...afterLessonMastered.shouldUnlockProjectNodeIds]).toEqual(["p1"]);
+    expect([...afterLessonMastered.shouldUnlockNodeIds]).toEqual(["p1"]);
+
+    const afterProjectApproved = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([["n1", "COMPLETED"], ["p1", "COMPLETED"], ["n2", "LOCKED"]]),
+      new Map<string, UserProjectStatus>([["p1", "APPROVED"]]),
+    );
+    expect([...afterProjectApproved.shouldUnlockNodeIds]).toEqual(["n2"]);
+  });
+
+  it("unlocks optional project together with the next required node so forward progress is never blocked", () => {
+    const rules = [
+      lessonRule("n1", 1),
+      projectRule("p-opt", 2, { isProgressionRequirement: false }),
+      lessonRule("n2", 3),
+    ];
+
+    const result = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([["n1", "COMPLETED"], ["p-opt", "LOCKED"], ["n2", "LOCKED"]]),
+      new Map<string, UserProjectStatus>([["p-opt", "LOCKED"]]),
+    );
+
+    expect([...result.shouldUnlockProjectNodeIds]).toEqual(["p-opt"]);
+    expect([...result.shouldUnlockNodeIds].sort()).toEqual(["n2", "p-opt"]);
+  });
+
+  it("keeps FS_1 project locked until all required FS_0 projects are approved", () => {
+    const rules = [
+      lessonRule("n1", 1),
+      projectRule("p-fs0", 2, { stage: "FS_0", isProgressionRequirement: true }),
+      lessonRule("n2", 3),
+      projectRule("p-fs1", 4, { stage: "FS_1", isProgressionRequirement: true }),
+    ];
+
+    const blockedByFs0 = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([
+        ["n1", "COMPLETED"],
+        ["p-fs0", "ACTIVE"],
+        ["n2", "COMPLETED"],
+        ["p-fs1", "LOCKED"],
+      ]),
+      new Map<string, UserProjectStatus>([["p-fs0", "SUBMITTED"], ["p-fs1", "LOCKED"]]),
+    );
+    expect([...blockedByFs0.shouldUnlockProjectNodeIds]).toEqual([]);
+
+    const unlockedFs1 = computeSequenceUnlockStates(
+      rules,
+      new Map<string, ProgressStatus>([
+        ["n1", "COMPLETED"],
+        ["p-fs0", "COMPLETED"],
+        ["n2", "COMPLETED"],
+        ["p-fs1", "LOCKED"],
+      ]),
+      new Map<string, UserProjectStatus>([["p-fs0", "APPROVED"], ["p-fs1", "LOCKED"]]),
+    );
+    expect([...unlockedFs1.shouldUnlockProjectNodeIds]).toEqual(["p-fs1"]);
+  });
+
+  it("ignores optional projects when determining path completion for Alumni", () => {
     expect(
-      evaluateProjectUnlocked(
-        pathProject({ nodeId: "react", requireNodeAssessmentBeforeSubmit: false }),
-        map,
-        false,
-        true,
-        true,
-      ),
+      isPathProgressionComplete([
+        { nodeType: "LESSON", nodeStatus: "COMPLETED", isProgressionRequirement: true },
+        { nodeType: "PROJECT", nodeStatus: "ACTIVE", isProgressionRequirement: false, projectStatus: "NOT_SUBMITTED" },
+        { nodeType: "PROJECT", nodeStatus: "COMPLETED", isProgressionRequirement: true, projectStatus: "APPROVED" },
+      ]),
     ).toBe(true);
 
     expect(
-      evaluateProjectUnlocked(
-        pathProject({ nodeId: "react", requireNodeAssessmentBeforeSubmit: true }),
-        map,
-        false,
-        true,
-        true,
-      ),
+      isPathProgressionComplete([
+        { nodeType: "LESSON", nodeStatus: "COMPLETED", isProgressionRequirement: true },
+        { nodeType: "PROJECT", nodeStatus: "ACTIVE", isProgressionRequirement: true, projectStatus: "UNDER_REVIEW" },
+      ]),
     ).toBe(false);
   });
 
-  it("gates path-level FS-0 and FS-1 milestones properly", () => {
-    const map = new Map([["n1", node("n1", 1, "COMPLETED")]]);
-    const fs0 = pathProject({ id: "pp-fs0", stage: "FS_0", order: 1, nodeId: null });
-    const fs1 = pathProject({ id: "pp-fs1", stage: "FS_1", order: 2, nodeId: null });
-
-    expect(evaluateProjectUnlocked(fs0, map, false, true, true)).toBe(false);
-    expect(evaluateProjectUnlocked(fs0, map, true, true, true)).toBe(true);
-    expect(evaluateProjectUnlocked(fs1, map, true, false, false)).toBe(false);
-    expect(evaluateProjectUnlocked(fs1, map, true, true, true)).toBe(true);
-  });
-
-  it("blocks next node advancement when a node-linked required project is not approved", () => {
-    const requiredProject = pathProject({ id: "pp-req", nodeId: "react", isProgressionRequirement: true });
-    const optionalProject = pathProject({ id: "pp-opt", nodeId: "node", isProgressionRequirement: false });
-
-    const pendingStatuses = new Map<string, UserProjectStatus>([
-      ["pp-req", "SUBMITTED"],
-      ["pp-opt", "NOT_SUBMITTED"],
-    ]);
-    expect(canNodeAdvancePastProjects("react", [requiredProject, optionalProject], pendingStatuses)).toBe(false);
-    expect(canNodeAdvancePastProjects("node", [requiredProject, optionalProject], pendingStatuses)).toBe(true);
-
-    const approvedStatuses = new Map<string, UserProjectStatus>([
-      ["pp-req", "APPROVED"],
-      ["pp-opt", "NOT_SUBMITTED"],
-    ]);
-    expect(canNodeAdvancePastProjects("react", [requiredProject, optionalProject], approvedStatuses)).toBe(true);
-  });
-
-  it("keeps paths without projects backward-compatible and gates Alumni on required projects", () => {
-    expect(isPathProgressionComplete(["COMPLETED", "COMPLETED"], [], new Map())).toBe(true);
-    expect(isPathProgressionComplete(["COMPLETED", "ACTIVE"], [], new Map())).toBe(false);
-
-    const req = pathProject({ id: "pp-1", isProgressionRequirement: true });
-    expect(
-      isPathProgressionComplete(
-        ["COMPLETED", "COMPLETED"],
-        [req],
-        new Map<string, UserProjectStatus>([["pp-1", "UNDER_REVIEW"]]),
-      ),
-    ).toBe(false);
-    expect(
-      isPathProgressionComplete(
-        ["COMPLETED", "COMPLETED"],
-        [req],
-        new Map<string, UserProjectStatus>([["pp-1", "APPROVED"]]),
-      ),
-    ).toBe(true);
-  });
-
-  it("uses createMany skipDuplicates in syncProjectProgress and avoids FS_1/FS_0 mutual deadlock", async () => {
+  it("uses createMany skipDuplicates in syncProjectProgress and unlocks the next node after project approval", async () => {
     const createManyCalls: unknown[] = [];
-    const updateManyCalls: unknown[] = [];
+    const nodeUpdateManyCalls: unknown[] = [];
+    const projectUpdateManyCalls: unknown[] = [];
     let progressFindCount = 0;
 
-    const pathProjects = [
-      {
-        id: "pp-fs1",
-        projectId: "proj-fs1",
-        nodeId: null,
-        order: 1,
-        stage: "FS_1",
-        isProgressionRequirement: true,
-        requireNodeAssessmentBeforeSubmit: false,
-        project: {
-          id: "proj-fs1",
-          slug: "fs1",
-          title: "FS1",
-          description: "FS1",
-          stage: "FS_1",
-          mode: "INDIVIDUAL",
-          status: "PUBLISHED",
-          isAiReviewPilot: false,
-          requiresGitHubActionsEvidence: false,
-        },
-        node: null,
-      },
-      {
-        id: "pp-fs0",
-        projectId: "proj-fs0",
-        nodeId: null,
-        order: 2,
-        stage: "FS_0",
-        isProgressionRequirement: true,
-        requireNodeAssessmentBeforeSubmit: false,
-        project: {
-          id: "proj-fs0",
-          slug: "fs0",
-          title: "FS0",
-          description: "FS0",
-          stage: "FS_0",
-          mode: "INDIVIDUAL",
-          status: "PUBLISHED",
-          isAiReviewPilot: false,
-          requiresGitHubActionsEvidence: false,
-        },
-        node: null,
-      },
+    const sequence = [
+      pathNodeRow("n1", 1, "LESSON"),
+      pathNodeRow("p-fs0", 2, "PROJECT", { stage: "FS_0", isProgressionRequirement: true }),
+      pathNodeRow("p-fs1", 3, "PROJECT", { stage: "FS_1", isProgressionRequirement: true }),
     ];
 
     const tx = {
-      pathProject: { findMany: async () => pathProjects },
+      pathNode: { findMany: async () => sequence },
       userNodeProgress: {
         findMany: async () => [
-          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, status: "COMPLETED" },
+          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, isProgressionRequirement: true, status: "COMPLETED" },
+          { id: "np-fs0", nodeId: "p-fs0", nodeTitle: "Project 2", order: 2, isProgressionRequirement: true, status: "LOCKED" },
+          { id: "np-fs1", nodeId: "p-fs1", nodeTitle: "Project 3", order: 3, isProgressionRequirement: true, status: "LOCKED" },
         ],
+        updateMany: async (args: unknown) => {
+          nodeUpdateManyCalls.push(args);
+          return { count: 1 };
+        },
       },
       userProjectProgress: {
         findMany: async () => {
           progressFindCount += 1;
           if (progressFindCount === 1) return [];
           return [
-            {
-              id: "upp-fs1",
-              pathProjectId: "pp-fs1",
-              status: "LOCKED",
-              approvedAt: null,
-              latestSubmission: null,
-            },
-            {
-              id: "upp-fs0",
-              pathProjectId: "pp-fs0",
-              status: "NOT_SUBMITTED",
-              approvedAt: null,
-              latestSubmission: null,
-            },
+            { id: "upp-fs0", nodeId: "p-fs0", projectId: "proj-p-fs0", status: "LOCKED", approvedAt: null, latestSubmission: null },
+            { id: "upp-fs1", nodeId: "p-fs1", projectId: "proj-p-fs1", status: "LOCKED", approvedAt: null, latestSubmission: null },
           ];
         },
         createMany: async (args: unknown) => {
@@ -190,7 +201,7 @@ describe("projectProgressionService", () => {
           return { count: 2 };
         },
         updateMany: async (args: unknown) => {
-          updateManyCalls.push(args);
+          projectUpdateManyCalls.push(args);
           return { count: 1 };
         },
       },
@@ -199,38 +210,16 @@ describe("projectProgressionService", () => {
     const synced = await syncProjectProgress(tx as never, "up-1", "path-1");
     expect(createManyCalls).toHaveLength(1);
     expect((createManyCalls[0] as { skipDuplicates: boolean }).skipDuplicates).toBe(true);
-    expect(updateManyCalls).toHaveLength(0);
-    expect(synced.items.map((item) => ({ id: item.pathProject.id, status: item.status }))).toEqual([
-      { id: "pp-fs1", status: "LOCKED" },
-      { id: "pp-fs0", status: "NOT_SUBMITTED" },
-    ]);
-  });
-
-  it("reconciles stale LOCKED UserNodeProgress to ACTIVE when blocking project was removed", async () => {
-    const nodeUpdateManyCalls: unknown[] = [];
-    const tx = {
-      pathProject: { findMany: async () => [] },
-      userNodeProgress: {
-        findMany: async () => [
-          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, status: "COMPLETED" },
-          { id: "np-2", nodeId: "n2", nodeTitle: "Node 2", order: 2, status: "LOCKED" },
-        ],
-        updateMany: async (args: unknown) => {
-          nodeUpdateManyCalls.push(args);
-          return { count: 1 };
-        },
-      },
-      userProjectProgress: {
-        findMany: async () => [],
-      },
-    };
-
-    const synced = await syncProjectProgress(tx as never, "up-1", "path-1");
     expect(nodeUpdateManyCalls).toEqual([
-      { where: { id: "np-2", status: "LOCKED" }, data: { status: "ACTIVE" } },
+      { where: { id: "np-fs0", status: "LOCKED" }, data: { status: "ACTIVE" } },
     ]);
-    expect(synced.unlockedNodeIds).toEqual(["n2"]);
-    expect(synced.nodeProgress.find((n) => n.nodeId === "n2")?.status).toBe("ACTIVE");
+    expect(projectUpdateManyCalls).toEqual([
+      { where: { id: "upp-fs0", status: "LOCKED" }, data: { status: "NOT_SUBMITTED" } },
+    ]);
+    expect(synced.items.map((item) => ({ nodeId: item.nodeId, status: item.status }))).toEqual([
+      { nodeId: "p-fs0", status: "NOT_SUBMITTED" },
+      { nodeId: "p-fs1", status: "LOCKED" },
+    ]);
   });
 
   it("loadOrSyncUserPathProgress skips $transaction when read state is already synced", async () => {
@@ -240,45 +229,21 @@ describe("projectProgressionService", () => {
         transactionCalled = true;
         throw new Error("Should not open write transaction");
       },
-      pathProject: {
+      pathNode: {
         findMany: async () => [
-          {
-            id: "pp-1",
-            projectId: "proj-1",
-            nodeId: "n1",
-            order: 1,
-            stage: "FS_0",
-            isProgressionRequirement: true,
-            requireNodeAssessmentBeforeSubmit: false,
-            project: {
-              id: "proj-1",
-              slug: "p1",
-              title: "P1",
-              description: "P1",
-              stage: "FS_0",
-              mode: "INDIVIDUAL",
-              status: "PUBLISHED",
-              isAiReviewPilot: false,
-              requiresGitHubActionsEvidence: false,
-            },
-            node: { id: "n1", title: "React" },
-          },
+          pathNodeRow("n1", 1, "LESSON"),
+          pathNodeRow("p1", 2, "PROJECT"),
         ],
       },
       userNodeProgress: {
         findMany: async () => [
-          { id: "np-1", nodeId: "n1", nodeTitle: "React", order: 1, status: "ACTIVE" },
+          { id: "np-1", nodeId: "n1", nodeTitle: "React", order: 1, isProgressionRequirement: true, status: "COMPLETED" },
+          { id: "np-2", nodeId: "p1", nodeTitle: "Project 2", order: 2, isProgressionRequirement: true, status: "ACTIVE" },
         ],
       },
       userProjectProgress: {
         findMany: async () => [
-          {
-            id: "upp-1",
-            pathProjectId: "pp-1",
-            status: "NOT_SUBMITTED",
-            approvedAt: null,
-            latestSubmission: null,
-          },
+          { id: "upp-1", nodeId: "p1", projectId: "proj-p1", status: "NOT_SUBMITTED", approvedAt: null, latestSubmission: null },
         ],
       },
     };
@@ -286,45 +251,32 @@ describe("projectProgressionService", () => {
     const synced = await loadOrSyncUserPathProgress(
       "up-1",
       "path-1",
-      [{ id: "n1", order: 1, title: "React", icon: "code", technologies: [], resources: [] }],
+      [
+        { id: "n1", order: 1, nodeType: "LESSON", title: "React", icon: "code", technologies: ["React"], resources: [] },
+        { id: "p1", order: 2, nodeType: "PROJECT", projectId: "proj-p1", isProgressionRequirement: true, title: "Project 2", icon: "code_blocks", technologies: [], resources: [] },
+      ],
       db as never,
     );
     expect(transactionCalled).toBe(false);
     expect(synced.items[0]?.status).toBe("NOT_SUBMITTED");
   });
 
-  it("advanceProgressionAfterNodeMastery blocks next node until required project is approved", async () => {
+  it("advanceProgressionAfterNodeMastery unlocks required project and waits before unlocking next lesson", async () => {
     const nodeUpdateCalls: unknown[] = [];
-    const buildTx = (projectStatus: UserProjectStatus) => ({
-      pathProject: {
+    const projectUpdateCalls: unknown[] = [];
+    const tx = {
+      pathNode: {
         findMany: async () => [
-          {
-            id: "pp-1",
-            projectId: "proj-1",
-            nodeId: "n1",
-            order: 1,
-            stage: "FS_0",
-            isProgressionRequirement: true,
-            requireNodeAssessmentBeforeSubmit: false,
-            project: {
-              id: "proj-1",
-              slug: "p1",
-              title: "P1",
-              description: "P1",
-              stage: "FS_0",
-              mode: "INDIVIDUAL",
-              status: "PUBLISHED",
-              isAiReviewPilot: false,
-              requiresGitHubActionsEvidence: false,
-            },
-            node: { id: "n1", title: "Node 1" },
-          },
+          pathNodeRow("n1", 1, "LESSON"),
+          pathNodeRow("p1", 2, "PROJECT", { isProgressionRequirement: true }),
+          pathNodeRow("n2", 3, "LESSON"),
         ],
       },
       userNodeProgress: {
         findMany: async () => [
-          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, status: "COMPLETED" },
-          { id: "np-2", nodeId: "n2", nodeTitle: "Node 2", order: 2, status: "LOCKED" },
+          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, isProgressionRequirement: true, status: "COMPLETED" },
+          { id: "np-p1", nodeId: "p1", nodeTitle: "Project 2", order: 2, isProgressionRequirement: true, status: "LOCKED" },
+          { id: "np-2", nodeId: "n2", nodeTitle: "Node 3", order: 3, isProgressionRequirement: true, status: "LOCKED" },
         ],
         updateMany: async (args: unknown) => {
           nodeUpdateCalls.push(args);
@@ -333,121 +285,91 @@ describe("projectProgressionService", () => {
       },
       userProjectProgress: {
         findMany: async () => [
-          {
-            id: "upp-1",
-            pathProjectId: "pp-1",
-            status: projectStatus,
-            approvedAt: null,
-            latestSubmission: null,
-          },
+          { id: "upp-1", nodeId: "p1", projectId: "proj-p1", status: "LOCKED", approvedAt: null, latestSubmission: null },
         ],
+        updateMany: async (args: unknown) => {
+          projectUpdateCalls.push(args);
+          return { count: 1 };
+        },
       },
-    });
+    };
 
-    const blocked = await advanceProgressionAfterNodeMastery(
-      buildTx("SUBMITTED") as never,
+    const outcome = await advanceProgressionAfterNodeMastery(
+      tx as never,
       "up-1",
       "path-1",
       { id: "np-1", nodeId: "n1", order: 1 },
     );
-    expect(blocked).toEqual({
-      canAdvance: false,
-      unlockedNextNodeId: null,
-      isPathCompleted: false,
-    });
-    expect(nodeUpdateCalls).toHaveLength(0);
-
-    const unblocked = await advanceProgressionAfterNodeMastery(
-      buildTx("APPROVED") as never,
-      "up-1",
-      "path-1",
-      { id: "np-1", nodeId: "n1", order: 1 },
-    );
-    expect(unblocked).toEqual({
+    expect(outcome).toEqual({
       canAdvance: true,
-      unlockedNextNodeId: "n2",
+      unlockedNextNodeId: "p1",
       isPathCompleted: false,
     });
     expect(nodeUpdateCalls).toEqual([
-      { where: { id: "np-2", status: "LOCKED" }, data: { status: "ACTIVE" } },
+      { where: { id: "np-p1", status: "LOCKED" }, data: { status: "ACTIVE" } },
+    ]);
+    expect(projectUpdateCalls).toEqual([
+      { where: { id: "upp-1", status: "LOCKED" }, data: { status: "NOT_SUBMITTED" } },
     ]);
   });
 
-  it("advanceProgressionAfterProjectApproval completes node without assessments and computes path completion", async () => {
-    const nodeStatuses = { n1: "ACTIVE" as "ACTIVE" | "COMPLETED" };
+  it("advanceProgressionAfterProjectApproval completes the project node and unlocks the next lesson", async () => {
+    const nodeStatuses = { n1: "COMPLETED" as ProgressStatus, p1: "ACTIVE" as ProgressStatus, n2: "LOCKED" as ProgressStatus };
     const tx = {
+      pathNode: {
+        findMany: async () => [
+          pathNodeRow("n1", 1, "LESSON"),
+          pathNodeRow("p1", 2, "PROJECT", { isProgressionRequirement: true }),
+          pathNodeRow("n2", 3, "LESSON"),
+        ],
+      },
       userNodeProgress: {
         findUnique: async () => ({
-          id: "np-1",
-          nodeId: "n1",
-          nodeTitle: "React",
-          order: 1,
-          status: nodeStatuses.n1,
+          id: "np-p1",
+          nodeId: "p1",
+          nodeTitle: "Project 2",
+          order: 2,
+          isProgressionRequirement: true,
+          status: nodeStatuses.p1,
         }),
         update: async () => {
-          nodeStatuses.n1 = "COMPLETED";
-          return { id: "np-1", nodeId: "n1", nodeTitle: "React", order: 1, status: "COMPLETED" };
+          nodeStatuses.p1 = "COMPLETED";
+          return {
+            id: "np-p1",
+            nodeId: "p1",
+            nodeTitle: "Project 2",
+            order: 2,
+            isProgressionRequirement: true,
+            status: "COMPLETED",
+          };
         },
         findMany: async () => [
-          { id: "np-1", nodeId: "n1", nodeTitle: "React", order: 1, status: nodeStatuses.n1 },
+          { id: "np-1", nodeId: "n1", nodeTitle: "Node 1", order: 1, isProgressionRequirement: true, status: nodeStatuses.n1 },
+          { id: "np-p1", nodeId: "p1", nodeTitle: "Project 2", order: 2, isProgressionRequirement: true, status: nodeStatuses.p1 },
+          { id: "np-2", nodeId: "n2", nodeTitle: "Node 3", order: 3, isProgressionRequirement: true, status: nodeStatuses.n2 },
         ],
-        updateMany: async () => ({ count: 0 }),
-      },
-      resourceAssessment: {
-        count: async () => 0,
-      },
-      pathProject: {
-        findMany: async () => [
-          {
-            id: "pp-1",
-            projectId: "proj-1",
-            nodeId: "n1",
-            order: 1,
-            stage: "FS_0",
-            isProgressionRequirement: true,
-            requireNodeAssessmentBeforeSubmit: false,
-            project: {
-              id: "proj-1",
-              slug: "p1",
-              title: "P1",
-              description: "P1",
-              stage: "FS_0",
-              mode: "INDIVIDUAL",
-              status: "PUBLISHED",
-              isAiReviewPilot: false,
-              requiresGitHubActionsEvidence: false,
-            },
-            node: { id: "n1", title: "React" },
-          },
-        ],
+        updateMany: async () => {
+          nodeStatuses.n2 = "ACTIVE";
+          return { count: 1 };
+        },
       },
       userProjectProgress: {
         findMany: async () => [
-          {
-            id: "upp-1",
-            pathProjectId: "pp-1",
-            status: "APPROVED",
-            approvedAt: new Date(),
-            latestSubmission: null,
-          },
+          { id: "upp-1", nodeId: "p1", projectId: "proj-p1", status: "APPROVED", approvedAt: new Date(), latestSubmission: null },
         ],
       },
     };
 
-    const result = await advanceProgressionAfterProjectApproval(
-      tx as never,
-      "up-1",
-      "path-1",
-      { id: "pp-1", nodeId: "n1", isProgressionRequirement: true },
-    );
+    const result = await advanceProgressionAfterProjectApproval(tx as never, "up-1", "path-1", "p1");
 
     expect(result.completedNode).toEqual({
-      id: "np-1",
-      nodeId: "n1",
-      nodeTitle: "React",
-      order: 1,
+      id: "np-p1",
+      nodeId: "p1",
+      nodeTitle: "Project 2",
+      order: 2,
+      isProgressionRequirement: true,
     });
-    expect(result.unlockedNextNodeId).toBeNull();
-    expect(result.isPathCompleted).toBe(true);
+    expect(result.unlockedNextNodeId).toBe("n2");
+    expect(result.isPathCompleted).toBe(false);
   });
 });

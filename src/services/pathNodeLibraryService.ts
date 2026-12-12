@@ -1,18 +1,42 @@
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
-import type { LearningNode } from "../types/learningPath";
+import type { LearningNode, LearningNodeProjectSummary } from "../types/learningPath";
 
 export const pathNodesInclude = {
   pathNodes: {
     orderBy: { order: "asc" },
-    include: { node: { include: { resources: { orderBy: { createdAt: "asc" } } } } },
+    include: {
+      node: {
+        include: {
+          resources: { orderBy: { createdAt: "asc" } },
+          project: {
+            select: {
+              id: true,
+              slug: true,
+              title: true,
+              description: true,
+              stage: true,
+              mode: true,
+              status: true,
+              roleId: true,
+              isAiReviewPilot: true,
+              requiresGitHubActionsEvidence: true,
+            },
+          },
+        },
+      },
+    },
   },
 } as const;
 
 type StoredPathNode = {
   order: number;
+  isProgressionRequirement?: boolean;
   node: {
     id: string;
+    nodeType?: "LESSON" | "PROJECT";
+    projectId?: string | null;
+    project?: LearningNodeProjectSummary | null;
     title: string;
     icon: string;
     technologies: string[];
@@ -20,10 +44,14 @@ type StoredPathNode = {
   };
 };
 
-export const toLearningNodes = (pathNodes: StoredPathNode[]): LearningNode[] => pathNodes.map(({ order, node }) => ({
+export const toLearningNodes = (pathNodes: StoredPathNode[]): LearningNode[] => pathNodes.map(({ order, isProgressionRequirement, node }) => ({
   id: node.id,
   order,
-  title: node.title,
+  nodeType: node.nodeType ?? "LESSON",
+  projectId: node.projectId ?? null,
+  isProgressionRequirement: isProgressionRequirement ?? true,
+  project: node.project ?? null,
+  title: node.project?.title ?? node.title,
   icon: node.icon,
   technologies: node.technologies,
   resources: node.resources.map((resource) => ({
@@ -55,18 +83,9 @@ const revalidateSharedAssessments = async (tx: Prisma.TransactionClient, nodeIds
       await tx.resourceAssessment.update({ where: { id: assessment.id }, data: { status: "ARCHIVED", publishedAt: null, publishedById: null } });
       await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
     } else if (resource.url !== assessment.resourceUrlSnapshot || technologiesChanged) {
-      await tx.resourceAssessment.update({
-        where: { id: assessment.id },
-        data: {
-          resourceUrlSnapshot: resource.url,
-          nodeTechnologies: node.technologies,
-          status: "DRAFT",
-          publishedAt: null,
-          publishedById: null,
-          generationError: "The shared node changed; transcript and bank review are required.",
-        },
-      });
-      await tx.assessmentAttempt.updateMany({ where: { resourceAssessmentId: assessment.id, status: "IN_PROGRESS" }, data: { status: "INVALIDATED" } });
+      // Remove stale assessment (cascades to AssessmentAttempt / stages / integrity events)
+      // so admins do not see outdated DRAFT transcripts or question banks in the workspace.
+      await tx.resourceAssessment.delete({ where: { id: assessment.id } });
     }
   }
 };
@@ -77,20 +96,91 @@ export const syncSharedPathNodes = async (
   roleId: string,
   nodes: LearningNode[],
 ) => {
-  const changedNodeIds = new Set(nodes.map((node) => node.id));
+  const projectNodes = nodes.filter((node) => node.nodeType === "PROJECT");
+  const projectIds = projectNodes.map((node) => node.projectId).filter((id): id is string => Boolean(id));
+  const projectById = new Map<string, { id: string; title: string; status: string; stage: string }>();
+
+  if (projectIds.length > 0) {
+    const projects = await tx.project.findMany({
+      where: { id: { in: projectIds } },
+      select: { id: true, title: true, status: true, stage: true },
+    });
+    if (projects.length !== projectIds.length) {
+      throw new SharedNodeError("One or more selected projects do not exist.");
+    }
+    for (const project of projects) {
+      if (project.status === "ARCHIVED") {
+        throw new SharedNodeError("Archived projects cannot be assigned to a learning path.");
+      }
+      projectById.set(project.id, project);
+    }
+
+    let seenFs1 = false;
+    for (const node of projectNodes) {
+      const project = node.projectId ? projectById.get(node.projectId) : undefined;
+      if (!project) continue;
+      if (project.stage === "FS_1") {
+        seenFs1 = true;
+      } else if (seenFs1) {
+        throw new SharedNodeError("FS_0 project nodes must be ordered before FS_1 project nodes.");
+      }
+    }
+  }
+
+  const changedLessonNodeIds = new Set<string>();
   for (const node of nodes) {
-    const existing = await tx.learningNode.findUnique({ where: { id: node.id }, select: { roleId: true } });
+    const existing = await tx.learningNode.findUnique({
+      where: { id: node.id },
+      select: { roleId: true, nodeType: true },
+    });
     if (existing && existing.roleId !== roleId) {
       throw new SharedNodeError("A learning node can only be shared by paths under the same role.");
     }
+    if (existing && existing.nodeType !== node.nodeType) {
+      throw new SharedNodeError("Cannot change an existing node's type between LESSON and PROJECT.");
+    }
+
+    if (node.nodeType === "PROJECT") {
+      const linkedProject = node.projectId ? projectById.get(node.projectId) : undefined;
+      if (!linkedProject) {
+        throw new SharedNodeError("Project node requires a valid projectId.");
+      }
+      if (existing) {
+        await tx.learningNode.update({
+          where: { id: node.id },
+          data: {
+            nodeType: "PROJECT",
+            projectId: linkedProject.id,
+            title: linkedProject.title,
+            icon: node.icon || "code_blocks",
+            technologies: [],
+          },
+        });
+      } else {
+        await tx.learningNode.create({
+          data: {
+            id: node.id,
+            roleId,
+            nodeType: "PROJECT",
+            projectId: linkedProject.id,
+            title: linkedProject.title,
+            icon: node.icon || "code_blocks",
+            technologies: [],
+          },
+        });
+      }
+      continue;
+    }
+
+    changedLessonNodeIds.add(node.id);
     if (existing) {
       await tx.learningNode.update({
         where: { id: node.id },
-        data: { title: node.title, icon: node.icon, technologies: node.technologies },
+        data: { nodeType: "LESSON", projectId: null, title: node.title, icon: node.icon, technologies: node.technologies },
       });
     } else {
       await tx.learningNode.create({
-        data: { id: node.id, roleId, title: node.title, icon: node.icon, technologies: node.technologies },
+        data: { id: node.id, roleId, nodeType: "LESSON", projectId: null, title: node.title, icon: node.icon, technologies: node.technologies },
       });
     }
 
@@ -153,10 +243,17 @@ export const syncSharedPathNodes = async (
   // Recreate placements so reordering cannot violate the unique path/order key.
   await tx.pathNode.deleteMany({ where: { pathId } });
   if (nodes.length) {
-    await tx.pathNode.createMany({ data: nodes.map((node) => ({ pathId, nodeId: node.id, order: node.order })) });
+    await tx.pathNode.createMany({
+      data: nodes.map((node) => ({
+        pathId,
+        nodeId: node.id,
+        order: node.order,
+        isProgressionRequirement: node.nodeType === "PROJECT" ? node.isProgressionRequirement !== false : true,
+      })),
+    });
   }
 
-  await revalidateSharedAssessments(tx, [...changedNodeIds]);
+  await revalidateSharedAssessments(tx, [...changedLessonNodeIds]);
 };
 
 export const getPathNodes = async (pathId: string) => {

@@ -7,9 +7,12 @@ export type { RolePeerUser } from "../types/peer";
 
 export class PeerUnavailableError extends Error {}
 
-export const calculateProgress = (technologies: Array<{ status: string }>) => {
-  const total = technologies.length;
-  const completed = technologies.filter((technology) => technology.status === "COMPLETED").length;
+export const calculateProgress = (
+  technologies: Array<{ status: string; isProgressionRequirement?: boolean }>,
+) => {
+  const required = technologies.filter((technology) => technology.isProgressionRequirement !== false);
+  const total = required.length;
+  const completed = required.filter((technology) => technology.status === "COMPLETED").length;
   return {
     completed,
     total,
@@ -45,21 +48,22 @@ export const presentPeerUser = (user: { id: string; studentProfile: PeerProfile 
 };
 
 const completedPath = (userPath: RolePeerUser["userPaths"][number]) => {
-  const progress = calculateProgress(userPath.nodes);
+  const requiredNodes = userPath.nodes.filter((node) => node.isProgressionRequirement !== false);
+  const progress = calculateProgress(requiredNodes);
   if (!progress.total || progress.completed !== progress.total) return null;
 
-  const requiredProjectIds = userPath.path.pathProjects?.map((project) => project.id) ?? [];
+  const requiredProjectNodeIds = userPath.path.requiredProjectNodeIds ?? [];
   const projectProgress = userPath.projectProgress ?? [];
-  for (const requiredId of requiredProjectIds) {
-    const entry = projectProgress.find((item) => item.pathProjectId === requiredId);
+  for (const requiredNodeId of requiredProjectNodeIds) {
+    const entry = projectProgress.find((item) => item.nodeId === requiredNodeId);
     if (!entry || entry.status !== "APPROVED") return null;
   }
 
-  const nodeDates = userPath.nodes
+  const nodeDates = requiredNodes
     .map((technology) => technology.completedAt)
     .filter((date): date is Date => Boolean(date));
   const projectDates = projectProgress
-    .filter((item) => requiredProjectIds.includes(item.pathProjectId))
+    .filter((item) => requiredProjectNodeIds.includes(item.nodeId))
     .map((item) => item.approvedAt)
     .filter((date): date is Date => Boolean(date));
   const completionDates = [...nodeDates, ...projectDates];
@@ -195,23 +199,47 @@ export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {
             select: {
               id: true,
               title: true,
-              pathProjects: {
+              pathNodes: {
                 where: {
                   isProgressionRequirement: true,
-                  project: { status: "PUBLISHED" },
+                  node: {
+                    nodeType: "PROJECT",
+                    project: { status: "PUBLISHED" },
+                  },
                 },
-                select: { id: true },
+                select: { nodeId: true },
               },
             },
           },
-          nodes: { select: { status: true, completedAt: true } },
-          projectProgress: { select: { pathProjectId: true, status: true, approvedAt: true } },
+          nodes: {
+            select: {
+              nodeId: true,
+              status: true,
+              completedAt: true,
+              isProgressionRequirement: true,
+            },
+          },
+          projectProgress: { select: { nodeId: true, status: true, approvedAt: true } },
         },
       },
     },
   });
 
-  return classifyRoleUsers(users);
+  const normalizedUsers: RolePeerUser[] = users.map((user) => ({
+    ...user,
+    userPaths: user.userPaths.map((userPath) => ({
+      isActive: userPath.isActive,
+      path: {
+        id: userPath.path.id,
+        title: userPath.path.title,
+        requiredProjectNodeIds: userPath.path.pathNodes.map((link) => link.nodeId),
+      },
+      nodes: userPath.nodes,
+      projectProgress: userPath.projectProgress,
+    })),
+  }));
+
+  return classifyRoleUsers(normalizedUsers);
 };
 
 export const recordProgressPeerEffects = async (

@@ -74,17 +74,25 @@ vi.mock("../services/sseHub", () => ({
   broadcastToUser: broadcastToUserMock,
 }));
 
-vi.mock("../services/learningNodeService", () => ({
-  LearningNodeValidationError: class extends Error {},
-  normalizeLearningNodes: (input: unknown) => input,
-}));
+vi.mock("../services/learningNodeService", () => {
+  class LearningNodeValidationError extends Error {}
+  return {
+    LearningNodeValidationError,
+    normalizeLearningNodes: (input: unknown) => {
+      if (Array.isArray(input) && input.length > 0 && (input[0] as { nodeType?: string })?.nodeType === "PROJECT") {
+        throw new LearningNodeValidationError("A project node cannot be the first node in a learning path.");
+      }
+      return input;
+    },
+  };
+});
 
 vi.mock("../services/pathNodeLibraryService", () => ({
   pathNodesInclude: {},
   SharedNodeError: class extends Error {},
   syncSharedPathNodes: syncSharedPathNodesMock,
-  toLearningNodes: (pathNodes: Array<{ order: number; node: { id: string } }>) =>
-    pathNodes.map((link) => ({ id: link.node.id, order: link.order })),
+  toLearningNodes: (pathNodes: Array<{ order: number; node: { id: string; nodeType?: string } }>) =>
+    pathNodes.map((link) => ({ id: link.node.id, order: link.order, nodeType: link.node.nodeType ?? "LESSON" })),
   getPathNodes: vi.fn(),
 }));
 
@@ -95,7 +103,6 @@ import {
   listProjects,
   listProjectSubmissions,
   reviewProjectSubmission,
-  syncPathProjects,
 } from "./admin/projectAdminController";
 import { getProjectDetail, submitProject } from "./projectController";
 import { adminAuth } from "../middlewares/adminAuthMiddleware";
@@ -142,11 +149,15 @@ describe("critical and medium severity fixes", () => {
           progressId: "prog-1",
           status: "SUBMITTED",
           progress: { id: "prog-1", latestSubmissionId: UUID_1, status: "SUBMITTED" },
+          nodeId: "node-react-proj",
           project: { id: UUID_2, title: "MERN Project" },
-          pathProject: { id: UUID_3, nodeId: "node-react", isProgressionRequirement: true },
           userPath: {
             path: { id: UUID_4, roleId: "role-mern" },
-            nodes: [{ status: "ACTIVE" }, { status: "LOCKED" }],
+            nodes: [
+              { status: "COMPLETED", isProgressionRequirement: true },
+              { status: "ACTIVE", isProgressionRequirement: true },
+              { status: "LOCKED", isProgressionRequirement: true },
+            ],
           },
         }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -161,7 +172,13 @@ describe("critical and medium severity fixes", () => {
       callback(tx),
     );
     advanceProgressionMock.mockResolvedValue({
-      completedNode: { id: "np-1", nodeId: "node-react", nodeTitle: "React", order: 1 },
+      completedNode: {
+        id: "np-1",
+        nodeId: "node-react-proj",
+        nodeTitle: "MERN Project",
+        order: 2,
+        isProgressionRequirement: true,
+      },
       unlockedNextNodeId: "node-node",
       isPathCompleted: false,
     });
@@ -191,9 +208,9 @@ describe("critical and medium severity fixes", () => {
       tx,
       expect.objectContaining({ role: { id: "role-mern", title: "MERN Developer" } }),
       "np-1",
-      "React",
-      0,
-      2,
+      "MERN Project",
+      1,
+      3,
     );
     expect(broadcastToRoleMock).toHaveBeenCalledWith("role-mern", "feed.created", { activityId: "act-1" });
   });
@@ -209,8 +226,8 @@ describe("critical and medium severity fixes", () => {
           progressId: "prog-1",
           status: "SUBMITTED",
           progress: { id: "prog-1", latestSubmissionId: UUID_2, status: "RESUBMITTED" },
+          nodeId: UUID_4,
           project: { id: UUID_3, title: "Project" },
-          pathProject: { id: UUID_4, nodeId: null, isProgressionRequirement: true },
           userPath: { path: { id: "path-1", roleId: "role-1" }, nodes: [] },
         }),
       },
@@ -241,10 +258,11 @@ describe("critical and medium severity fixes", () => {
     loadOrSyncUserPathProgressMock.mockResolvedValue({
       items: [
         {
+          nodeId: UUID_2,
           progressId: "prog-1",
           status: "NOT_SUBMITTED",
           latestSubmission: null,
-          pathProject: { id: UUID_2, projectId: UUID_3 },
+          project: { id: UUID_3 },
         },
       ],
     });
@@ -299,10 +317,11 @@ describe("critical and medium severity fixes", () => {
     loadOrSyncUserPathProgressMock.mockResolvedValueOnce({
       items: [
         {
+          nodeId: UUID_2,
           progressId: "prog-1",
           status: "SUBMITTED",
           latestSubmission: { version: 1, submittedAt: new Date() },
-          pathProject: { id: UUID_2, projectId: UUID_3 },
+          project: { id: UUID_3 },
         },
       ],
     });
@@ -323,10 +342,11 @@ describe("critical and medium severity fixes", () => {
     loadOrSyncUserPathProgressMock.mockResolvedValueOnce({
       items: [
         {
+          nodeId: UUID_2,
           progressId: "prog-1",
           status: "CHANGES_REQUESTED",
           latestSubmission: { version: 20, submittedAt: new Date(0) },
-          pathProject: { id: UUID_2, projectId: UUID_3 },
+          project: { id: UUID_3 },
         },
       ],
     });
@@ -390,17 +410,18 @@ describe("critical and medium severity fixes", () => {
     });
   });
 
-  it("updatePath blocks removing a learning node that is referenced by a PathProject", async () => {
+  it("updatePath blocks removing a project node that already has student submissions", async () => {
     prismaMock.path.findUnique.mockResolvedValue({
       id: UUID_1,
       roleId: "role-1",
-      pathNodes: [{ order: 1, node: { id: UUID_2 } }],
+      pathNodes: [
+        { order: 1, node: { id: UUID_2, nodeType: "LESSON" } },
+        { order: 2, node: { id: UUID_3, nodeType: "PROJECT" } },
+      ],
     });
     const tx = {
       userNodeProgress: { count: vi.fn().mockResolvedValue(0) },
-      pathProject: {
-        findMany: vi.fn().mockResolvedValue([{ nodeId: UUID_2, projectId: UUID_3 }]),
-      },
+      projectSubmission: { count: vi.fn().mockResolvedValue(2) },
     };
     prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
       callback(tx),
@@ -408,41 +429,40 @@ describe("critical and medium severity fixes", () => {
 
     const req = {
       params: { id: UUID_1 },
-      body: { technologiesJson: [] },
+      body: { technologiesJson: [{ id: UUID_2, order: 1, nodeType: "LESSON" }] },
     } as unknown as Request;
     const res = createMockResponse();
 
     await updatePath(req, res);
 
     expect(res.statusCode).toBe(409);
-    expect(res.body.code).toBe("NODE_HAS_LINKED_PROJECTS");
+    expect(res.body.code).toBe("PATH_PROJECT_HAS_SUBMISSIONS");
     expect(syncSharedPathNodesMock).not.toHaveBeenCalled();
   });
 
-  it("syncPathProjects rejects FS_1 ordered before FS_0 using Project.stage", async () => {
+  it("updatePath rejects placing a project node at position 1", async () => {
     prismaMock.path.findUnique.mockResolvedValue({
       id: UUID_1,
-      pathNodes: [],
-      pathProjects: [],
+      roleId: "role-1",
+      pathNodes: [{ order: 1, node: { id: UUID_2, nodeType: "LESSON" } }],
     });
-    prismaMock.project.findMany.mockResolvedValue([
-      { id: UUID_3, status: "PUBLISHED", stage: "FS_1" },
-      { id: UUID_2, status: "PUBLISHED", stage: "FS_0" },
-    ]);
 
-    const badOrderReq = {
-      params: { pathId: UUID_1 },
+    const req = {
+      params: { id: UUID_1 },
       body: {
-        projects: [
-          { projectId: UUID_3, nodeId: null, order: 1 },
-          { projectId: UUID_2, nodeId: null, order: 2 },
+        technologiesJson: [
+          { nodeType: "PROJECT", projectId: UUID_3, order: 1 },
+          { id: UUID_2, nodeType: "LESSON", order: 2 },
         ],
       },
     } as unknown as Request;
-    const badOrderRes = createMockResponse();
-    await syncPathProjects(badOrderReq, badOrderRes);
-    expect(badOrderRes.statusCode).toBe(422);
-    expect(badOrderRes.body.code).toBe("INVALID_STAGE_ORDER");
+    const res = createMockResponse();
+
+    await updatePath(req, res);
+
+    expect(res.statusCode).toBe(422);
+    expect(res.body.code).toBe("INVALID_LEARNING_NODES");
+    expect(syncSharedPathNodesMock).not.toHaveBeenCalled();
   });
 
   it("seedProjects only attaches MERN pilot to MERN/React+Node stacks, not Java or Python Full Stack", () => {
@@ -515,10 +535,11 @@ describe("critical and medium severity fixes", () => {
     loadOrSyncUserPathProgressMock.mockResolvedValue({
       items: [
         {
+          nodeId: UUID_2,
           progressId: "prog-1",
           status: "LOCKED",
           latestSubmission: null,
-          pathProject: { id: UUID_2, projectId: UUID_3 },
+          project: { id: UUID_3 },
         },
       ],
     });
@@ -560,8 +581,8 @@ describe("critical and medium severity fixes", () => {
           status: "RESUBMITTED",
           decisionNote: "Please add unit tests for auth",
           progress: { id: "prog-1", latestSubmissionId: UUID_1, status: "RESUBMITTED" },
+          nodeId: UUID_3,
           project: { id: UUID_2, title: "MERN Project" },
-          pathProject: { id: UUID_3, nodeId: null, isProgressionRequirement: true },
           userPath: { path: { id: UUID_4, roleId: "role-1" }, nodes: [] },
         }),
         updateMany: vi.fn().mockImplementation(async (args: { data: { decisionNote: string | null } }) => {

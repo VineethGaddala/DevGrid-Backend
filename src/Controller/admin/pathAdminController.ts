@@ -63,7 +63,9 @@ export const listSharedNodes = async (req: Request, res: Response) => {
   const roleId = typeof req.query.roleId === "string" ? req.query.roleId : "";
   if (!roleId) return sendError(res, 400, "A role ID is required.", "INVALID_ROLE_ID");
   const nodes = await prisma.learningNode.findMany({
-    where: { roleId }, include: { resources: { orderBy: { createdAt: "asc" } }, pathLinks: { select: { pathId: true } } }, orderBy: { title: "asc" },
+    where: { roleId, nodeType: "LESSON" },
+    include: { resources: { orderBy: { createdAt: "asc" } }, pathLinks: { select: { pathId: true } } },
+    orderBy: { title: "asc" },
   });
   return res.json(nodes.map((node) => ({ ...toLearningNodes([{ order: 0, node }])[0], usedByPathIds: node.pathLinks.map((link) => link.pathId) })));
 };
@@ -104,30 +106,43 @@ export const updatePath = async (req: Request, res: Response) => {
       ? existingNodes
       : normalizeLearningNodes(req.body.technologiesJson, existingNodes);
     const removedNodeIds = existing.pathNodes.filter((link) => !nodes.some((node) => node.id === link.nodeId)).map((link) => link.nodeId);
+    const removedLessonNodeIds = existing.pathNodes
+      .filter((link) => link.node.nodeType === "LESSON" && !nodes.some((node) => node.id === link.nodeId))
+      .map((link) => link.nodeId);
+    const removedProjectNodeIds = existing.pathNodes
+      .filter((link) => link.node.nodeType === "PROJECT" && !nodes.some((node) => node.id === link.nodeId))
+      .map((link) => link.nodeId);
+
     await prisma.$transaction(async (tx) => {
-      if (removedNodeIds.length) {
-        const progressCount = await tx.userNodeProgress.count({ where: { userPath: { pathId: id }, nodeId: { in: removedNodeIds } } });
+      if (removedLessonNodeIds.length) {
+        const progressCount = await tx.userNodeProgress.count({ where: { userPath: { pathId: id }, nodeId: { in: removedLessonNodeIds } } });
         if (progressCount) {
           throw new PathConflictError(
             "Nodes with learner progress cannot be removed. Keep the stable node and revise its content.",
             "NODE_HAS_PROGRESS",
-            { nodeIds: removedNodeIds },
+            { nodeIds: removedLessonNodeIds },
           );
         }
-        const linkedProjects = await tx.pathProject.findMany({
-          where: { pathId: id, nodeId: { in: removedNodeIds } },
-          select: { nodeId: true, projectId: true },
+      }
+      if (removedProjectNodeIds.length) {
+        const submissionCount = await tx.projectSubmission.count({
+          where: { userPath: { pathId: id }, nodeId: { in: removedProjectNodeIds } },
         });
-        if (linkedProjects.length) {
+        if (submissionCount) {
           throw new PathConflictError(
-            "Nodes linked to path projects cannot be removed. Reassign or unlink those projects first.",
-            "NODE_HAS_LINKED_PROJECTS",
-            {
-              nodeIds: [...new Set(linkedProjects.map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)))],
-              projectIds: [...new Set(linkedProjects.map((item) => item.projectId))],
-            },
+            "Project nodes that already have student submissions cannot be removed from this path.",
+            "PATH_PROJECT_HAS_SUBMISSIONS",
+            { nodeIds: removedProjectNodeIds },
           );
         }
+      }
+      if (removedNodeIds.length) {
+        await tx.userProjectProgress.deleteMany({
+          where: { userPath: { pathId: id }, nodeId: { in: removedNodeIds } },
+        });
+        await tx.userNodeProgress.deleteMany({
+          where: { userPath: { pathId: id }, nodeId: { in: removedNodeIds } },
+        });
       }
       await tx.path.update({ where: { id }, data: {
         ...(req.body.title === undefined ? {} : { title: String(req.body.title).trim() }),

@@ -49,6 +49,7 @@ export const getMyProfile = async (req: Request, res: Response) => {
                 status: true,
                 completedAt: true,
                 order: true,
+                isProgressionRequirement: true,
               },
             },
             projectProgress: {

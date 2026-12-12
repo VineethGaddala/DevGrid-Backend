@@ -22,6 +22,7 @@ export const syncNodeProgress = async (
     nodeId: string;
     nodeTitle: string;
     order: number;
+    isProgressionRequirement: boolean;
     status: ProgressStatus;
   }> = [];
   let hasWrites = false;
@@ -29,13 +30,22 @@ export const syncNodeProgress = async (
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
     if (!node) continue;
+    const isRequired = node.nodeType === "PROJECT" ? node.isProgressionRequirement !== false : true;
     const existingEntry = existingByNodeId.get(node.id);
     if (existingEntry) {
-      if (existingEntry.nodeTitle !== node.title || existingEntry.order !== node.order) {
+      if (
+        existingEntry.nodeTitle !== node.title
+        || existingEntry.order !== node.order
+        || existingEntry.isProgressionRequirement !== isRequired
+      ) {
         hasWrites = true;
         await tx.userNodeProgress.updateMany({
           where: { userPathId, nodeId: node.id },
-          data: { nodeTitle: node.title, order: node.order },
+          data: {
+            nodeTitle: node.title,
+            order: node.order,
+            isProgressionRequirement: isRequired,
+          },
         });
       }
       continue;
@@ -47,7 +57,8 @@ export const syncNodeProgress = async (
       nodeId: node.id,
       nodeTitle: node.title,
       order: node.order,
-      status: !hasActive && index === Math.max(firstIncompleteIndex, 0)
+      isProgressionRequirement: isRequired,
+      status: !hasActive && index === Math.max(firstIncompleteIndex, 0) && node.nodeType !== "PROJECT"
         ? ProgressStatus.ACTIVE
         : ProgressStatus.LOCKED,
     });

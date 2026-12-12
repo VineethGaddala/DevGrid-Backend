@@ -13,7 +13,7 @@ import {
   validateOptionalLiveUrl,
 } from "../services/projectValidationService";
 
-const MAX_SUBMISSIONS_PER_PROGRESS = 20;
+const MAX_SUBMISSIONS_PER_PROGRESS = 5;
 const SUBMISSION_COOLDOWN_MS = 60_000;
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
@@ -98,36 +98,28 @@ export const getMyProjects = async (req: Request, res: Response) => {
     const nodes = toLearningNodes(userPath.path.pathNodes);
     const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
-    const nodeMap = new Map(synced.nodeProgress.map((item) => [item.nodeId, item]));
     return res.json({
       path: {
         id: userPath.path.id,
         title: userPath.path.title,
       },
-      projects: synced.items.map((entry) => {
-        const linkedNode = entry.pathProject.nodeId ? nodeMap.get(entry.pathProject.nodeId) ?? null : null;
-        return {
-          pathProjectId: entry.pathProject.id,
-          projectId: entry.pathProject.projectId,
-          slug: entry.pathProject.project.slug,
-          title: entry.pathProject.project.title,
-          description: entry.pathProject.project.description,
-          stage: entry.pathProject.project.stage,
-          mode: entry.pathProject.project.mode,
-          nodeId: entry.pathProject.nodeId,
-          nodeTitle: entry.pathProject.node?.title ?? linkedNode?.nodeTitle ?? null,
-          nodeStatus: linkedNode?.status ?? null,
-          order: entry.pathProject.order,
-          isProgressionRequirement: entry.pathProject.isProgressionRequirement,
-          requireNodeAssessmentBeforeSubmit: entry.pathProject.requireNodeAssessmentBeforeSubmit,
-          isAiReviewPilot: entry.pathProject.project.isAiReviewPilot,
-          requiresGitHubActionsEvidence: entry.pathProject.project.requiresGitHubActionsEvidence,
-          status: entry.status,
-          unlocked: entry.unlocked,
-          approvedAt: entry.approvedAt,
-          latestSubmission: entry.latestSubmission,
-        };
-      }),
+      projects: synced.items.map((entry) => ({
+        nodeId: entry.nodeId,
+        projectId: entry.project.id,
+        slug: entry.project.slug,
+        title: entry.project.title,
+        description: entry.project.description,
+        stage: entry.project.stage,
+        mode: entry.project.mode,
+        order: entry.order,
+        isProgressionRequirement: entry.isProgressionRequirement,
+        isAiReviewPilot: entry.project.isAiReviewPilot,
+        requiresGitHubActionsEvidence: entry.project.requiresGitHubActionsEvidence,
+        status: entry.status,
+        unlocked: entry.unlocked,
+        approvedAt: entry.approvedAt,
+        latestSubmission: entry.latestSubmission,
+      })),
     });
   } catch (error) {
     console.error("Failed to fetch learner projects:", error);
@@ -153,7 +145,7 @@ export const getProjectDetail = async (req: Request, res: Response) => {
     const nodes = toLearningNodes(userPath.path.pathNodes);
     const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
-    const entry = synced.items.find((item) => item.pathProject.projectId === projectId);
+    const entry = synced.items.find((item) => item.project.id === projectId);
     if (!entry) {
       return sendError(res, 404, "Project is not available on your active learning path.", "PROJECT_NOT_FOUND");
     }
@@ -183,10 +175,6 @@ export const getProjectDetail = async (req: Request, res: Response) => {
       }),
     ]);
 
-    const linkedNode = entry.pathProject.nodeId
-      ? synced.nodeProgress.find((node) => node.nodeId === entry.pathProject.nodeId) ?? null
-      : null;
-
     return res.json({
       path: {
         id: userPath.path.id,
@@ -194,14 +182,10 @@ export const getProjectDetail = async (req: Request, res: Response) => {
       },
       project: serializeProjectSpec(project),
       association: {
-        pathProjectId: entry.pathProject.id,
-        nodeId: entry.pathProject.nodeId,
-        nodeTitle: entry.pathProject.node?.title ?? linkedNode?.nodeTitle ?? null,
-        nodeStatus: linkedNode?.status ?? null,
-        order: entry.pathProject.order,
-        stage: entry.pathProject.project.stage,
-        isProgressionRequirement: entry.pathProject.isProgressionRequirement,
-        requireNodeAssessmentBeforeSubmit: entry.pathProject.requireNodeAssessmentBeforeSubmit,
+        nodeId: entry.nodeId,
+        order: entry.order,
+        stage: entry.project.stage,
+        isProgressionRequirement: entry.isProgressionRequirement,
       },
       progress: {
         id: entry.progressId,
@@ -241,7 +225,7 @@ export const submitProject = async (req: Request, res: Response) => {
     const nodes = toLearningNodes(userPath.path.pathNodes);
     const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
-    const entry = synced.items.find((item) => item.pathProject.projectId === projectId);
+    const entry = synced.items.find((item) => item.project.id === projectId);
     if (!entry) {
       return sendError(res, 404, "Project is not available on your active learning path.", "PROJECT_NOT_FOUND");
     }
@@ -355,7 +339,7 @@ export const submitProject = async (req: Request, res: Response) => {
         data: {
           userId,
           userPathId: userPath.id,
-          pathProjectId: entry.pathProject.id,
+          nodeId: entry.nodeId,
           projectId,
           progressId: currentProgress.id,
           version: nextVersion,

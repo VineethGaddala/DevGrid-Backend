@@ -51,7 +51,7 @@ export const listPathAssessments = async (req: Request, res: Response) => {
     const candidateId = payload && "assessmentId" in payload ? payload.assessmentId : null;
     if (typeof candidateId === "string" && !jobByAssessmentId.has(candidateId)) jobByAssessmentId.set(candidateId, job);
   }
-  const nodes = toLearningNodes(path.pathNodes);
+  const nodes = toLearningNodes(path.pathNodes).filter((node) => node.nodeType === "LESSON");
   const resourceIds = nodes.flatMap((node) => node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => resource.id));
   const assessments = resourceIds.length
     ? await prisma.resourceAssessment.findMany({ where: { resourceId: { in: resourceIds } } })
@@ -107,7 +107,7 @@ export const putTranscript = async (req: Request, res: Response) => {
   try {
     const path = await prisma.path.findUnique({ where: { id: pathId }, select: pathNodesInclude });
     if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-    const node = toLearningNodes(path.pathNodes).find((entry) => entry.id === nodeId) ?? null;
+    const node = toLearningNodes(path.pathNodes).find((entry) => entry.id === nodeId && entry.nodeType === "LESSON") ?? null;
     if (!node) return sendError(res, 404, "Learning node not found.", "NODE_NOT_FOUND");
     const resource = findLearningResource(node, resourceId);
     if (!resource || resource.type !== "VIDEO") {

@@ -49,15 +49,7 @@ export interface NormalizedProjectInput {
   stage: SupportedProjectStage;
   mode: ProjectModeValue;
   status: ProjectStatusValue;
+  roleId: string | null;
   isAiReviewPilot: boolean;
   requiresGitHubActionsEvidence: boolean;
-}
-
-export interface NormalizedPathProjectInput {
-  projectId: string;
-  nodeId: string | null;
-  order: number;
-  stage?: SupportedProjectStage;
-  isProgressionRequirement: boolean;
-  requireNodeAssessmentBeforeSubmit: boolean;
 }

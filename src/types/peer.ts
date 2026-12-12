@@ -17,10 +17,15 @@ export type RolePeerUser = Pick<User, "id"> & {
   userPaths: Array<
     Pick<UserPath, "isActive"> & {
       path: Pick<Path, "id" | "title"> & {
-        pathProjects?: Array<{ id: string }>;
+        requiredProjectNodeIds?: string[];
       };
-      nodes: Array<Pick<UserNodeProgress, "status" | "completedAt">>;
-      projectProgress?: Array<Pick<UserProjectProgress, "pathProjectId" | "status" | "approvedAt">>;
+      nodes: Array<
+        Pick<UserNodeProgress, "status" | "completedAt"> & {
+          nodeId?: string;
+          isProgressionRequirement?: boolean;
+        }
+      >;
+      projectProgress?: Array<Pick<UserProjectProgress, "nodeId" | "status" | "approvedAt">>;
     }
   >;
 };

@@ -1,5 +1,4 @@
 import "dotenv/config";
-import { hostname } from "os";
 import webpush from "web-push";
 import { NotificationType, Prisma } from "../generated/prisma/client";
 import { DatabaseClient, prisma } from "../lib/prisma";
@@ -158,7 +157,7 @@ export const processOutboxBatch = async (batchSize = 20) => {
   const staleLock = new Date(Date.now() - 5 * 60 * 1000);
   await prisma.outboxJob.updateMany({
     where: { status: "PROCESSING", lockedAt: { lt: staleLock } },
-    data: { status: "PENDING", lockedAt: null, lockedBy: null },
+    data: { status: "PENDING", lockedAt: null },
   });
 
   const jobs = await prisma.outboxJob.findMany({
@@ -175,13 +174,11 @@ export const processOutboxBatch = async (batchSize = 20) => {
   });
 
   for (const job of jobs) {
-    const workerId = `${hostname()}:${process.pid}`;
     const claimed = await prisma.outboxJob.updateMany({
       where: { id: job.id, status: "PENDING" },
       data: {
         status: "PROCESSING",
         lockedAt: new Date(),
-        lockedBy: workerId,
         attempts: { increment: 1 },
       },
     });
@@ -191,7 +188,7 @@ export const processOutboxBatch = async (batchSize = 20) => {
       await handleOutboxJob(job.type, job.payload);
       await prisma.outboxJob.update({
         where: { id: job.id },
-        data: { status: "COMPLETED", lockedAt: null, lockedBy: null },
+        data: { status: "COMPLETED", lockedAt: null },
       });
     } catch (error: unknown) {
       if (error instanceof GroqRequestError && error.retryable) {
@@ -202,7 +199,7 @@ export const processOutboxBatch = async (batchSize = 20) => {
           data: {
             status: failed ? "FAILED" : "PENDING",
             availableAt: new Date(Date.now() + (error.retryAfterMs ?? Math.min(60, 2 ** attempts) * 60 * 1000)),
-            lockedAt: null, lockedBy: null, lastError: error.message.slice(0, 1000),
+            lockedAt: null, lastError: error.message.slice(0, 1000),
           },
         });
         if (failed && job.type === "ASSESSMENT_GENERATION") {
@@ -223,7 +220,6 @@ export const processOutboxBatch = async (batchSize = 20) => {
           status: failed ? "FAILED" : "PENDING",
           availableAt: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60 * 1000),
           lockedAt: null,
-          lockedBy: null,
           lastError: message.slice(0, 1000),
         },
       });

@@ -106,6 +106,7 @@ model Role {
   imageUrl              String?
   paths                 Path[]
   learningNodes         LearningNode[]
+  projects              Project[]
   competitionActivities CompetitionActivity[]
 
   createdAt DateTime @default(now())
@@ -113,21 +114,19 @@ model Role {
 }
 
 model Path {
-  id          String   @id @default(uuid())
-  title       String // e.g., "MERN Stack", "Java Spring"
-  description String
-  complexity  String // e.g., "Beginner", "Intermediate"
-  salary      String // e.g., "3L-6L"
-  employers   String[]
-  fresherDemand Int @default(50) // Comparative demand score for entry-level roles (0-100)
+  id            String   @id @default(uuid())
+  title         String // e.g., "MERN Stack", "Java Spring"
+  description   String
+  complexity    String // e.g., "Beginner", "Intermediate"
+  salary        String // e.g., "3L-6L"
+  employers     String[]
+  fresherDemand Int      @default(50) // Comparative demand score for entry-level roles (0-100)
 
   roleId String
   role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
-  pathNodes        PathNode[]
-  pathProjects     PathProject[]
-
-  userPaths           UserPath[]
+  pathNodes PathNode[]
+  userPaths UserPath[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -135,22 +134,32 @@ model Path {
   @@unique([roleId, title])
 }
 
+enum LearningNodeType {
+  LESSON
+  PROJECT
+}
+
 // Shared curriculum content. A node belongs to one role and can be placed in
 // any number of that role's paths through PathNode.
 model LearningNode {
-  id           String             @id @default(uuid())
-  roleId       String
-  role         Role               @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  title        String
-  icon         String             @default("school")
-  technologies String[]
-  resources    LearningResource[]
-  pathLinks    PathNode[]
-  pathProjects PathProject[]
-  createdAt    DateTime           @default(now())
-  updatedAt    DateTime           @updatedAt
+  id                   String                @id @default(uuid())
+  roleId               String
+  role                 Role                  @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  nodeType             LearningNodeType      @default(LESSON)
+  projectId            String?
+  project              Project?              @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  title                String
+  icon                 String                @default("school")
+  technologies         String[]
+  resources            LearningResource[]
+  pathLinks            PathNode[]
+  projectProgressRows  UserProjectProgress[]
+  projectSubmissions   ProjectSubmission[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
 
   @@index([roleId, title])
+  @@index([projectId])
 }
 
 model LearningResource {
@@ -170,9 +179,10 @@ model LearningResource {
 // Placement is path-specific: the same shared node may have a different order
 // in each specialization.
 model PathNode {
-  pathId String
-  nodeId String
-  order  Int
+  pathId                   String
+  nodeId                   String
+  order                    Int
+  isProgressionRequirement Boolean @default(true)
 
   path Path         @relation(fields: [pathId], references: [id], onDelete: Cascade)
   node LearningNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
@@ -213,14 +223,15 @@ model UserPath {
 }
 
 model UserNodeProgress {
-  id         String   @id @default(uuid())
-  userPathId String
-  userPath   UserPath @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+  id                       String   @id @default(uuid())
+  userPathId               String
+  userPath                 UserPath @relation(fields: [userPathId], references: [id], onDelete: Cascade)
 
-  nodeId    String
-  nodeTitle String
-  order     Int
-  status    ProgressStatus @default(LOCKED)
+  nodeId                   String
+  nodeTitle                String
+  order                    Int
+  isProgressionRequirement Boolean        @default(true)
+  status                   ProgressStatus @default(LOCKED)
 
   completedAt        DateTime?
   assessmentAttempts AssessmentAttempt[] @relation("NodeAssessmentAttempts")
@@ -352,7 +363,6 @@ model AssessmentIntegrityEvent {
   type               AssessmentIntegrityEventType
   countsAsViolation Boolean
   clientOccurredAt  DateTime
-  metadata          Json?
 
   stageAttempt AssessmentStageAttempt @relation(fields: [stageAttemptId], references: [id], onDelete: Cascade)
 
@@ -472,7 +482,6 @@ model OutboxJob {
   attempts    Int          @default(0)
   maxAttempts Int          @default(5)
   lockedAt    DateTime?
-  lockedBy    String?
   lastError   String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
@@ -539,48 +548,28 @@ model Project {
   stage                          ProjectStage
   mode                           ProjectMode   @default(INDIVIDUAL)
   status                         ProjectStatus @default(DRAFT)
+  roleId                         String?
   isAiReviewPilot                Boolean       @default(false)
   requiresGitHubActionsEvidence  Boolean       @default(false)
   createdById                    String
   createdAt                      DateTime      @default(now())
   updatedAt                      DateTime      @updatedAt
 
-  createdBy    User                  @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  pathLinks    PathProject[]
-  userProgress UserProjectProgress[]
-  submissions  ProjectSubmission[]
+  createdBy     User                  @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  role          Role?                 @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  learningNodes LearningNode[]
+  userProgress  UserProjectProgress[]
+  submissions   ProjectSubmission[]
 
+  @@index([roleId, stage, status])
   @@index([stage, status])
   @@index([status])
-}
-
-model PathProject {
-  id                              String       @id @default(uuid())
-  pathId                          String
-  projectId                       String
-  nodeId                            String?
-  order                             Int
-  isProgressionRequirement          Boolean      @default(true)
-  requireNodeAssessmentBeforeSubmit Boolean    @default(false)
-  createdAt                       DateTime     @default(now())
-  updatedAt                       DateTime     @updatedAt
-
-  path         Path                  @relation(fields: [pathId], references: [id], onDelete: Cascade)
-  project      Project               @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  node         LearningNode?         @relation(fields: [nodeId], references: [id], onDelete: SetNull)
-  userProgress UserProjectProgress[]
-  submissions  ProjectSubmission[]
-
-  @@unique([pathId, projectId])
-  @@unique([pathId, order])
-  @@index([pathId, nodeId])
-  @@index([projectId])
 }
 
 model UserProjectProgress {
   id                 String            @id @default(uuid())
   userPathId         String
-  pathProjectId      String
+  nodeId             String
   projectId          String
   status             UserProjectStatus @default(LOCKED)
   latestSubmissionId String?           @unique
@@ -589,21 +578,23 @@ model UserProjectProgress {
   updatedAt          DateTime          @updatedAt
 
   userPath         UserPath            @relation(fields: [userPathId], references: [id], onDelete: Cascade)
-  pathProject      PathProject         @relation(fields: [pathProjectId], references: [id], onDelete: Cascade)
+  node             LearningNode        @relation(fields: [nodeId], references: [id], onDelete: Cascade)
   project          Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
   latestSubmission ProjectSubmission?  @relation("LatestProjectSubmission", fields: [latestSubmissionId], references: [id], onDelete: SetNull)
   submissions      ProjectSubmission[] @relation("ProgressSubmissions")
 
-  @@unique([userPathId, pathProjectId])
+  @@unique([userPathId, nodeId])
+  @@unique([userPathId, projectId])
   @@index([userPathId, status])
   @@index([projectId])
+  @@index([nodeId])
 }
 
 model ProjectSubmission {
   id                     String                  @id @default(uuid())
   userId                 String
   userPathId             String
-  pathProjectId          String
+  nodeId                 String
   projectId              String
   progressId             String
   version                Int
@@ -623,16 +614,17 @@ model ProjectSubmission {
   submittedAt            DateTime                @default(now())
   updatedAt              DateTime                @updatedAt
 
-  user            User                 @relation("ProjectSubmitter", fields: [userId], references: [id], onDelete: Cascade)
-  userPath        UserPath             @relation(fields: [userPathId], references: [id], onDelete: Cascade)
-  pathProject     PathProject          @relation(fields: [pathProjectId], references: [id], onDelete: Cascade)
-  project         Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  progress        UserProjectProgress  @relation("ProgressSubmissions", fields: [progressId], references: [id], onDelete: Cascade)
-  reviewedBy      User?                @relation("SubmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  user              User                 @relation("ProjectSubmitter", fields: [userId], references: [id], onDelete: Cascade)
+  userPath          UserPath             @relation(fields: [userPathId], references: [id], onDelete: Cascade)
+  node              LearningNode         @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  project           Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  progress          UserProjectProgress  @relation("ProgressSubmissions", fields: [progressId], references: [id], onDelete: Cascade)
+  reviewedBy        User?                @relation("SubmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
   latestForProgress UserProjectProgress? @relation("LatestProjectSubmission")
 
   @@unique([progressId, version])
   @@index([userId, projectId, submittedAt])
   @@index([status, submittedAt])
-  @@index([pathProjectId])
+  @@index([userPathId, nodeId])
+  @@index([nodeId])
 }

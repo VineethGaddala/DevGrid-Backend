@@ -1,5 +1,4 @@
 import type {
-  NormalizedPathProjectInput,
   NormalizedProjectInput,
   ProjectModeValue,
   ProjectReferenceResource,
@@ -284,6 +283,12 @@ export const normalizeProjectInput = (body: unknown): NormalizedProjectInput => 
   if (!PROJECT_STATUSES.has(status)) {
     throw new ProjectValidationError("Project status must be DRAFT, PUBLISHED, or ARCHIVED.", "INVALID_PROJECT_STATUS");
   }
+  const rawRoleId = body.roleId === undefined || body.roleId === null || body.roleId === ""
+    ? null
+    : trimmedText(body.roleId);
+  if (rawRoleId !== null && !uuidPattern.test(rawRoleId)) {
+    throw new ProjectValidationError("Project roleId must be a valid UUID or empty.", "INVALID_PROJECT_ROLE");
+  }
 
   return {
     slug: normalizeSlug(body.slug, title),
@@ -302,69 +307,8 @@ export const normalizeProjectInput = (body: unknown): NormalizedProjectInput => 
     stage,
     mode,
     status,
+    roleId: rawRoleId,
     isAiReviewPilot: body.isAiReviewPilot === true,
     requiresGitHubActionsEvidence: body.requiresGitHubActionsEvidence === true,
   };
-};
-
-export const normalizePathProjectsInput = (value: unknown): NormalizedPathProjectInput[] => {
-  if (!Array.isArray(value)) {
-    throw new ProjectValidationError("Path projects must be an array.", "INVALID_PATH_PROJECTS");
-  }
-  const seenProjects = new Set<string>();
-  const seenOrders = new Set<number>();
-
-  const items = value.map((item, index) => {
-    if (!isRecord(item)) {
-      throw new ProjectValidationError(`Path project ${index + 1} must be an object.`, "INVALID_PATH_PROJECTS");
-    }
-    const projectId = trimmedText(item.projectId);
-    if (!uuidPattern.test(projectId)) {
-      throw new ProjectValidationError(`Path project ${index + 1} requires a valid projectId.`, "INVALID_PATH_PROJECTS");
-    }
-    const rawNodeId = item.nodeId === null || item.nodeId === undefined || item.nodeId === "" ? null : trimmedText(item.nodeId);
-    if (rawNodeId !== null && !uuidPattern.test(rawNodeId)) {
-      throw new ProjectValidationError(`Path project ${index + 1} has an invalid nodeId.`, "INVALID_PATH_PROJECTS");
-    }
-    const order = Number.isInteger(item.order) ? Number(item.order) : index + 1;
-    if (order < 1) {
-      throw new ProjectValidationError(`Path project ${index + 1} order must be at least 1.`, "INVALID_PATH_PROJECTS");
-    }
-    if (seenProjects.has(projectId)) {
-      throw new ProjectValidationError("The same project cannot be attached twice to one learning path.", "DUPLICATE_PATH_PROJECT");
-    }
-    if (seenOrders.has(order)) {
-      throw new ProjectValidationError("Path project order values must be unique within a path.", "DUPLICATE_PATH_PROJECT_ORDER");
-    }
-    seenProjects.add(projectId);
-    seenOrders.add(order);
-
-    const stage = item.stage === undefined || item.stage === null || item.stage === ""
-      ? undefined
-      : normalizeSupportedStage(item.stage);
-    return {
-      projectId,
-      nodeId: rawNodeId,
-      order,
-      ...(stage ? { stage } : {}),
-      isProgressionRequirement: item.isProgressionRequirement !== false,
-      requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit === true,
-    };
-  });
-
-  const sorted = items.sort((left, right) => left.order - right.order);
-  if (sorted.every((item) => item.stage !== undefined)) {
-    let seenFs1 = false;
-    for (const item of sorted) {
-      if (item.stage === "FS_1") {
-        seenFs1 = true;
-      } else if (seenFs1) {
-        throw new ProjectValidationError(
-          "FS_0 projects must be ordered before FS_1 projects.",
-          "INVALID_STAGE_ORDER",
-        );
-      }
-    }
-  }
-  return sorted;
 };

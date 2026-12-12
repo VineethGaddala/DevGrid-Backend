@@ -339,8 +339,9 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
       if (!(error instanceof PeerUnavailableError)) console.error("Could not resolve peer context:", error);
     }
   }
-  const completedBefore = stage.assessmentAttempt.userPath.nodes.filter((node) => node.status === "COMPLETED").length;
-  const totalNodes = stage.assessmentAttempt.userPath.nodes.length;
+  const requiredNodes = stage.assessmentAttempt.userPath.nodes.filter((node) => node.isProgressionRequirement !== false);
+  const completedBefore = requiredNodes.filter((node) => node.status === "COMPLETED").length;
+  const totalNodes = requiredNodes.length;
 
   const outcome = await prisma.$transaction(async (tx) => {
     const updated = await tx.assessmentStageAttempt.updateMany({
@@ -424,7 +425,6 @@ export const recordAssessmentIntegrityEvent = async (req: Request, res: Response
   const eventId = req.body?.eventId;
   const type = req.body?.type;
   const occurredAt = typeof req.body?.occurredAt === "string" ? new Date(req.body.occurredAt) : null;
-  const metadata = req.body?.metadata;
 
   if (typeof eventId !== "string" || !uuidPattern.test(eventId)) {
     return sendError(res, 422, "A valid integrity event ID is required.", "INVALID_INTEGRITY_EVENT_ID");
@@ -434,9 +434,6 @@ export const recordAssessmentIntegrityEvent = async (req: Request, res: Response
   }
   if (!occurredAt || !Number.isFinite(occurredAt.getTime()) || Math.abs(Date.now() - occurredAt.getTime()) > 24 * 60 * 60 * 1000) {
     return sendError(res, 422, "Integrity event time must be a valid recent timestamp.", "INVALID_INTEGRITY_EVENT_TIME");
-  }
-  if (metadata !== undefined && (metadata === null || typeof metadata !== "object" || Array.isArray(metadata) || JSON.stringify(metadata).length > 1000)) {
-    return sendError(res, 422, "Integrity event metadata must be a small object.", "INVALID_INTEGRITY_EVENT_METADATA");
   }
 
   const stage = await prisma.assessmentStageAttempt.findUnique({
@@ -477,7 +474,6 @@ export const recordAssessmentIntegrityEvent = async (req: Request, res: Response
           type,
           countsAsViolation: counted,
           clientOccurredAt: occurredAt,
-          ...(metadata === undefined ? {} : { metadata: inputJson(metadata) }),
         },
       });
       if (!counted) return incremented;

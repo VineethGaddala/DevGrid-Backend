@@ -27,29 +27,45 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
       pathDetails.id,
       nodes,
     );
-    const responseNodes = nodes.map((node) => ({
-      ...node,
-      status: progress.find((entry) => entry.nodeId === node.id)?.status ?? "LOCKED",
-    }));
+    const projectByNodeId = new Map(projects.map((entry) => [entry.nodeId, entry]));
+    const responseNodes = nodes.map((node) => {
+      const nodeProg = progress.find((entry) => entry.nodeId === node.id);
+      const projectEntry = node.nodeType === "PROJECT" ? projectByNodeId.get(node.id) : undefined;
+      return {
+        ...node,
+        status: nodeProg?.status ?? "LOCKED",
+        ...(node.nodeType === "PROJECT" && projectEntry
+          ? {
+              projectStage: projectEntry.project.stage,
+              projectMode: projectEntry.project.mode,
+              projectStatus: projectEntry.status,
+              description: projectEntry.project.description,
+              isAiReviewPilot: projectEntry.project.isAiReviewPilot,
+              requiresGitHubActionsEvidence: projectEntry.project.requiresGitHubActionsEvidence,
+              approvedAt: projectEntry.approvedAt,
+              latestSubmission: projectEntry.latestSubmission,
+            }
+          : {}),
+      };
+    });
 
     return res.status(200).json({
       ...pathDetails,
       technologiesJson: responseNodes,
       projects: projects.map((entry) => ({
-        pathProjectId: entry.pathProject.id,
-        projectId: entry.pathProject.projectId,
-        slug: entry.pathProject.project.slug,
-        title: entry.pathProject.project.title,
-        description: entry.pathProject.project.description,
-        stage: entry.pathProject.project.stage,
-        mode: entry.pathProject.project.mode,
-        nodeId: entry.pathProject.nodeId,
-        nodeTitle: entry.pathProject.node?.title ?? null,
-        order: entry.pathProject.order,
-        isProgressionRequirement: entry.pathProject.isProgressionRequirement,
-        requireNodeAssessmentBeforeSubmit: entry.pathProject.requireNodeAssessmentBeforeSubmit,
-        isAiReviewPilot: entry.pathProject.project.isAiReviewPilot,
+        nodeId: entry.nodeId,
+        projectId: entry.project.id,
+        slug: entry.project.slug,
+        title: entry.project.title,
+        description: entry.project.description,
+        stage: entry.project.stage,
+        mode: entry.project.mode,
+        order: entry.order,
+        isProgressionRequirement: entry.isProgressionRequirement,
+        isAiReviewPilot: entry.project.isAiReviewPilot,
+        requiresGitHubActionsEvidence: entry.project.requiresGitHubActionsEvidence,
         status: entry.status,
+        unlocked: entry.unlocked,
         approvedAt: entry.approvedAt,
         latestSubmission: entry.latestSubmission,
       })),

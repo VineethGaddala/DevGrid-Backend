@@ -450,89 +450,107 @@ async function main() {
   // Inspect existing Full-Stack / MERN paths without overwriting valid admin customizations.
   const paths = await prisma.path.findMany({
     include: {
-      role: { select: { title: true } },
+      role: { select: { id: true, title: true } },
       pathNodes: {
         orderBy: { order: "asc" },
-        include: { node: { select: { id: true, title: true, technologies: true } } },
-      },
-      pathProjects: {
-        orderBy: { order: "asc" },
-        select: {
-          id: true,
-          projectId: true,
-          order: true,
-          project: { select: { slug: true } },
-          _count: { select: { submissions: true } },
+        include: {
+          node: {
+            select: {
+              id: true,
+              title: true,
+              technologies: true,
+              nodeType: true,
+              projectId: true,
+            },
+          },
         },
       },
     },
   });
 
   for (const path of paths) {
-    const { isFullStackOrMern, isMernPath, reactNode } = classifySeedPathStack(path);
+    const { isFullStackOrMern } = classifySeedPathStack(path);
     if (!isFullStackOrMern) continue;
 
-    // Clean up unintended pilot associations added by earlier seed runs if no submissions exist.
-    const unintendedLinks = path.pathProjects.filter((link) => {
-      if (link._count.submissions > 0) return false;
-      if (link.project.slug === "pilot-mern-task-manager" && !isMernPath) return true;
-      if (link.project.slug === "pilot-react-portfolio" && !reactNode) return true;
-      return false;
-    });
-
-    if (unintendedLinks.length > 0) {
-      await prisma.$transaction(async (tx) => {
-        await tx.pathProject.deleteMany({
-          where: { id: { in: unintendedLinks.map((item) => item.id) } },
-        });
-        const remaining = await tx.pathProject.findMany({
-          where: { pathId: path.id },
-          orderBy: { order: "asc" },
-          select: { id: true },
-        });
-        for (let index = 0; index < remaining.length; index += 1) {
-          const item = remaining[index];
-          if (item) {
-            await tx.pathProject.update({
-              where: { id: item.id },
-              data: { order: -(index + 1) },
-            });
-          }
-        }
-        for (let index = 0; index < remaining.length; index += 1) {
-          const item = remaining[index];
-          if (item) {
-            await tx.pathProject.update({
-              where: { id: item.id },
-              data: { order: index + 1 },
-            });
-          }
-        }
-      });
-      console.log(`Removed ${unintendedLinks.length} unintended pilot association(s) from "${path.title}".`);
-      continue;
-    }
-
-    if (path.pathProjects.length > 0) {
-      console.log(`Path "${path.title}" already has ${path.pathProjects.length} project association(s); skipping automatic linking.`);
+    const existingProjectNodes = path.pathNodes.filter((link) => link.node.nodeType === "PROJECT");
+    if (existingProjectNodes.length > 0) {
+      console.log(`Path "${path.title}" already has ${existingProjectNodes.length} project node(s); skipping automatic linking.`);
       continue;
     }
 
     const linksToCreate = buildDefaultPathProjectLinks(path);
-    for (const link of linksToCreate) {
-      const projectId = projectIdsBySlug.get(link.slug);
-      if (!projectId) continue;
-      await prisma.pathProject.create({
-        data: {
-          pathId: path.id,
-          projectId,
-          nodeId: link.nodeId,
-          order: link.order,
+    if (!linksToCreate.length) continue;
+
+    await prisma.$transaction(async (tx) => {
+      const orderedNodes: Array<{
+        nodeId: string;
+        isProgressionRequirement: boolean;
+      }> = [];
+
+      const lessonLinks = path.pathNodes.filter((link) => link.node.nodeType === "LESSON");
+      for (const lessonLink of lessonLinks) {
+        orderedNodes.push({
+          nodeId: lessonLink.nodeId,
+          isProgressionRequirement: true,
+        });
+        for (const link of linksToCreate) {
+          if (link.nodeId === lessonLink.nodeId) {
+            const projectId = projectIdsBySlug.get(link.slug);
+            const projectDef = defaultProjects.find((p) => p.slug === link.slug);
+            if (!projectId || !projectDef) continue;
+            const createdNode = await tx.learningNode.create({
+              data: {
+                roleId: path.roleId,
+                nodeType: "PROJECT",
+                projectId,
+                title: projectDef.title,
+                icon: "code_blocks",
+                technologies: [],
+              },
+              select: { id: true },
+            });
+            orderedNodes.push({
+              nodeId: createdNode.id,
+              isProgressionRequirement: link.isProgressionRequirement,
+            });
+          }
+        }
+      }
+
+      for (const link of linksToCreate) {
+        if (link.nodeId !== null) continue;
+        const projectId = projectIdsBySlug.get(link.slug);
+        const projectDef = defaultProjects.find((p) => p.slug === link.slug);
+        if (!projectId || !projectDef) continue;
+        const createdNode = await tx.learningNode.create({
+          data: {
+            roleId: path.roleId,
+            nodeType: "PROJECT",
+            projectId,
+            title: projectDef.title,
+            icon: "code_blocks",
+            technologies: [],
+          },
+          select: { id: true },
+        });
+        orderedNodes.push({
+          nodeId: createdNode.id,
           isProgressionRequirement: link.isProgressionRequirement,
-        },
+        });
+      }
+
+      await tx.pathNode.deleteMany({ where: { pathId: path.id } });
+      await tx.pathNode.createMany({
+        data: orderedNodes.map((item, index) => ({
+          pathId: path.id,
+          nodeId: item.nodeId,
+          order: index + 1,
+          isProgressionRequirement: item.isProgressionRequirement,
+        })),
       });
-    }
-    console.log(`Linked default FS-0/FS-1 & pilot projects to path "${path.title}".`);
+    });
+
+    console.log(`Inserted default FS-0/FS-1 & pilot project nodes into path "${path.title}".`);
   }
 }
 

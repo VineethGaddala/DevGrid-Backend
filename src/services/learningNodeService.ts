@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import type {
   LearningNode,
+  LearningNodeType,
   LearningResource,
   LearningResourceType,
 } from "../types/learningPath";
@@ -12,12 +13,21 @@ export class LearningNodeValidationError extends Error {
   }
 }
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 // Narrow unknown input to a plain object before reading its fields.
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 // Treat non-string values as missing and trim whitespace from supplied text.
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+
+const normalizeNodeType = (value: unknown): LearningNodeType => {
+  const raw = text(value).toUpperCase();
+  if (!raw || raw === "LESSON") return "LESSON";
+  if (raw === "PROJECT") return "PROJECT";
+  throw new LearningNodeValidationError(`Unsupported nodeType "${raw}". Expected LESSON or PROJECT.`);
+};
 
 // Accept comma-separated technology names and remove blanks and duplicates.
 export const normalizeTechnologyNames = (value: unknown): string[] => {
@@ -84,6 +94,8 @@ export const normalizeLearningNodes = (
     ? existingValue.filter(isRecord).map((node) => ({
         id: text(node.id),
         order: typeof node.order === "number" ? node.order : 0,
+        nodeType: text(node.nodeType).toUpperCase() === "PROJECT" ? "PROJECT" as const : "LESSON" as const,
+        projectId: text(node.projectId) || null,
         title: text(node.title) || text(node.name),
         icon: text(node.icon),
         technologies: Array.isArray(node.technologies)
@@ -95,6 +107,37 @@ export const normalizeLearningNodes = (
 
   const nodes = value.map((candidate, index) => {
     if (!isRecord(candidate)) throw new LearningNodeValidationError(`Node ${index + 1} must be an object.`);
+    const nodeType = normalizeNodeType(candidate.nodeType);
+    const requestedOrder = Number.isInteger(candidate.order) ? candidate.order as number : index + 1;
+    if (requestedOrder < 1) {
+      throw new LearningNodeValidationError(`Node ${index + 1} order must be at least 1.`);
+    }
+
+    if (nodeType === "PROJECT") {
+      const projectId = text(candidate.projectId);
+      if (!uuidPattern.test(projectId)) {
+        throw new LearningNodeValidationError(`Project node ${index + 1} requires a valid projectId.`);
+      }
+      if (Array.isArray(candidate.resources) && candidate.resources.length > 0) {
+        throw new LearningNodeValidationError(`Project node ${index + 1} cannot contain lesson resources.`);
+      }
+      const matchingProjectNode = existingNodes.find((node) =>
+        node.nodeType === "PROJECT"
+        && (node.id === text(candidate.id) || node.projectId === projectId),
+      );
+      return {
+        id: text(candidate.id) || matchingProjectNode?.id || randomUUID(),
+        order: requestedOrder,
+        nodeType: "PROJECT" as const,
+        projectId,
+        isProgressionRequirement: candidate.isProgressionRequirement !== false,
+        title: text(candidate.title) || matchingProjectNode?.title || "Project",
+        icon: text(candidate.icon) || "code_blocks",
+        technologies: [],
+        resources: [],
+      };
+    }
+
     const title = text(candidate.title) || text(candidate.name);
     const rawTechnologies = Array.isArray(candidate.technologies)
       ? candidate.technologies
@@ -103,16 +146,19 @@ export const normalizeLearningNodes = (
     if (!title || !technologies.length) {
       throw new LearningNodeValidationError(`Node ${index + 1} requires a title and at least one technology.`);
     }
-    const requestedOrder = Number.isInteger(candidate.order) ? candidate.order as number : index + 1;
     // Match by ID first, then by title and order to preserve IDs for older clients
     // that submit edited nodes without including their IDs.
     const matchingNode = existingNodes.find((node) =>
-      node.id === text(candidate.id)
-      || (node.title.toLowerCase() === title.toLowerCase() && node.order === requestedOrder),
+      node.nodeType === "LESSON"
+      && (node.id === text(candidate.id)
+        || (node.title.toLowerCase() === title.toLowerCase() && node.order === requestedOrder)),
     );
     return {
       id: text(candidate.id) || matchingNode?.id || randomUUID(),
       order: requestedOrder,
+      nodeType: "LESSON" as const,
+      projectId: null,
+      isProgressionRequirement: true,
       title,
       icon: text(candidate.icon) || "school",
       technologies,
@@ -124,6 +170,9 @@ export const normalizeLearningNodes = (
   // checked across all nodes because they are addressed at path scope.
   const allNodeIds = nodes.map((node) => node.id);
   const allResourceIds = nodes.flatMap((node) => node.resources.map((resource) => resource.id));
+  const projectIds = nodes
+    .filter((node) => node.nodeType === "PROJECT" && node.projectId)
+    .map((node) => node.projectId as string);
   if (new Set(allNodeIds).size !== allNodeIds.length) {
     throw new LearningNodeValidationError("Node IDs must be unique within a path.");
   }
@@ -132,6 +181,15 @@ export const normalizeLearningNodes = (
   }
   if (new Set(nodes.map((node) => node.order)).size !== nodes.length) {
     throw new LearningNodeValidationError("Node order values must be unique within a path.");
+  }
+  if (new Set(projectIds).size !== projectIds.length) {
+    throw new LearningNodeValidationError("The same project cannot be added twice to one learning path.");
+  }
+  if (nodes.length > 0 && nodes[0]?.nodeType === "PROJECT") {
+    throw new LearningNodeValidationError("A project node cannot be the first node in a learning path.");
+  }
+  if (nodes.length > 0 && !nodes.some((node) => node.nodeType === "LESSON")) {
+    throw new LearningNodeValidationError("A learning path must include at least one learning node.");
   }
   return nodes;
 };
