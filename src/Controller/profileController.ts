@@ -15,7 +15,6 @@ export const getMyProfile = async (req: Request, res: Response) => {
         email: true,
         role: true,
         state: true,
-        isVerified: true,
         createdAt: true,
         studentProfile: {
           select: {
@@ -113,7 +112,6 @@ export const getMyProfile = async (req: Request, res: Response) => {
         email: user.email,
         role: user.role,
         state: user.state,
-        isVerified: user.isVerified,
         joinedAt: user.createdAt,
         firstName: user.studentProfile?.firstName ?? "",
         lastName: user.studentProfile?.lastName ?? null,

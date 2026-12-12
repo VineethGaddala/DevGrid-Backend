@@ -1,0 +1,598 @@
+import type { Request, Response } from "express";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const {
+  prismaMock,
+  syncNodeProgressMock,
+  syncProjectProgressMock,
+  loadOrSyncUserPathProgressMock,
+  verifyRepoMock,
+  advanceProgressionMock,
+  createNotificationMock,
+  getPeerContextByUserPathIdMock,
+  recordProgressPeerEffectsMock,
+  broadcastToRoleMock,
+  broadcastToUserMock,
+  syncSharedPathNodesMock,
+} = vi.hoisted(() => ({
+  prismaMock: {
+    $transaction: vi.fn(),
+    userPath: { findFirst: vi.fn() },
+    path: { findUnique: vi.fn() },
+    project: { findMany: vi.fn(), count: vi.fn() },
+    projectSubmission: { findMany: vi.fn(), count: vi.fn() },
+    userNodeProgress: { count: vi.fn() },
+  },
+  syncNodeProgressMock: vi.fn(),
+  syncProjectProgressMock: vi.fn(),
+  loadOrSyncUserPathProgressMock: vi.fn(),
+  verifyRepoMock: vi.fn(),
+  advanceProgressionMock: vi.fn(),
+  createNotificationMock: vi.fn(),
+  getPeerContextByUserPathIdMock: vi.fn(),
+  recordProgressPeerEffectsMock: vi.fn(),
+  broadcastToRoleMock: vi.fn(),
+  broadcastToUserMock: vi.fn(),
+  syncSharedPathNodesMock: vi.fn(),
+}));
+
+vi.mock("../lib/prisma", () => ({
+  prisma: prismaMock,
+}));
+
+vi.mock("../services/nodeProgressService", () => ({
+  syncNodeProgress: syncNodeProgressMock,
+}));
+
+vi.mock("../services/projectProgressionService", () => ({
+  syncProjectProgress: syncProjectProgressMock,
+  loadOrSyncUserPathProgress: loadOrSyncUserPathProgressMock,
+  advanceProgressionAfterProjectApproval: advanceProgressionMock,
+}));
+
+vi.mock("../services/githubRepoService", () => ({
+  GitHubRepoValidationError: class extends Error {
+    status = 422;
+    code = "INVALID_GITHUB_REPO";
+    details = {};
+  },
+  verifyAndFetchGitHubRepoSnapshot: verifyRepoMock,
+}));
+
+vi.mock("../services/notificationService", () => ({
+  createNotificationWithOutbox: createNotificationMock,
+}));
+
+vi.mock("../services/peerService", () => ({
+  PeerUnavailableError: class extends Error {},
+  getPeerContextByUserPathId: getPeerContextByUserPathIdMock,
+  recordProgressPeerEffects: recordProgressPeerEffectsMock,
+}));
+
+vi.mock("../services/sseHub", () => ({
+  broadcastToRole: broadcastToRoleMock,
+  broadcastToUser: broadcastToUserMock,
+}));
+
+vi.mock("../services/learningNodeService", () => ({
+  LearningNodeValidationError: class extends Error {},
+  normalizeLearningNodes: (input: unknown) => input,
+}));
+
+vi.mock("../services/pathNodeLibraryService", () => ({
+  pathNodesInclude: {},
+  SharedNodeError: class extends Error {},
+  syncSharedPathNodes: syncSharedPathNodesMock,
+  toLearningNodes: (pathNodes: Array<{ order: number; node: { id: string } }>) =>
+    pathNodes.map((link) => ({ id: link.node.id, order: link.order })),
+  getPathNodes: vi.fn(),
+}));
+
+import { updatePath } from "./admin/pathAdminController";
+import {
+  createProject,
+  getProjectById,
+  listProjects,
+  listProjectSubmissions,
+  reviewProjectSubmission,
+  syncPathProjects,
+} from "./admin/projectAdminController";
+import { getProjectDetail, submitProject } from "./projectController";
+import { adminAuth } from "../middlewares/adminAuthMiddleware";
+import { verifyAccessToken } from "../middlewares/authMiddleware";
+import { buildDefaultPathProjectLinks } from "../scripts/seedProjects";
+
+const UUID_1 = "11111111-1111-4111-8111-111111111111";
+const UUID_2 = "22222222-2222-4222-8222-222222222222";
+const UUID_3 = "33333333-3333-4333-8333-333333333333";
+const UUID_4 = "44444444-4444-4444-8444-444444444444";
+
+const createMockResponse = () => {
+  const res = {
+    statusCode: 200,
+    body: undefined as unknown,
+    status(code: number) {
+      res.statusCode = code;
+      return res;
+    },
+    json(payload: unknown) {
+      res.body = payload;
+      return res;
+    },
+    send() {
+      return res;
+    },
+  };
+  return res as unknown as Response & { statusCode: number; body: Record<string, unknown> };
+};
+
+describe("critical and medium severity fixes", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("reviewProjectSubmission resolves peer context from submission.userPathId and broadcasts to that role", async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          userId: "student-1",
+          userPathId: "up-mern",
+          progressId: "prog-1",
+          status: "SUBMITTED",
+          progress: { id: "prog-1", latestSubmissionId: UUID_1, status: "SUBMITTED" },
+          project: { id: UUID_2, title: "MERN Project" },
+          pathProject: { id: UUID_3, nodeId: "node-react", isProgressionRequirement: true },
+          userPath: {
+            path: { id: UUID_4, roleId: "role-mern" },
+            nodes: [{ status: "ACTIVE" }, { status: "LOCKED" }],
+          },
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ id: UUID_1, status: "APPROVED" }),
+      },
+      userProjectProgress: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+
+    prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    );
+    advanceProgressionMock.mockResolvedValue({
+      completedNode: { id: "np-1", nodeId: "node-react", nodeTitle: "React", order: 1 },
+      unlockedNextNodeId: "node-node",
+      isPathCompleted: false,
+    });
+    getPeerContextByUserPathIdMock.mockResolvedValue({
+      activePath: { userId: "student-1", pathId: UUID_4, path: { title: "MERN" } },
+      role: { id: "role-mern", title: "MERN Developer" },
+    });
+    recordProgressPeerEffectsMock.mockResolvedValue({
+      activity: { id: "act-1" },
+      peerNotifications: [{ userId: "peer-1", notificationId: "notif-peer-1" }],
+    });
+    createNotificationMock.mockResolvedValue({ id: "notif-student-1" });
+
+    const req = {
+      user: { sub: "admin-1" },
+      params: { submissionId: UUID_1 },
+      body: { status: "APPROVED", decisionNote: "Great work" },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await reviewProjectSubmission(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(getPeerContextByUserPathIdMock).toHaveBeenCalledWith(tx, "up-mern");
+    expect(recordProgressPeerEffectsMock).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ role: { id: "role-mern", title: "MERN Developer" } }),
+      "np-1",
+      "React",
+      0,
+      2,
+    );
+    expect(broadcastToRoleMock).toHaveBeenCalledWith("role-mern", "feed.created", { activityId: "act-1" });
+  });
+
+  it("reviewProjectSubmission rejects stale or already-approved submissions atomically inside the transaction", async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          userId: "student-1",
+          userPathId: "up-1",
+          progressId: "prog-1",
+          status: "SUBMITTED",
+          progress: { id: "prog-1", latestSubmissionId: UUID_2, status: "RESUBMITTED" },
+          project: { id: UUID_3, title: "Project" },
+          pathProject: { id: UUID_4, nodeId: null, isProgressionRequirement: true },
+          userPath: { path: { id: "path-1", roleId: "role-1" }, nodes: [] },
+        }),
+      },
+    };
+    prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    );
+
+    const req = {
+      user: { sub: "admin-1" },
+      params: { submissionId: UUID_1 },
+      body: { status: "APPROVED" },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await reviewProjectSubmission(req, res);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe("STALE_SUBMISSION");
+    expect(advanceProgressionMock).not.toHaveBeenCalled();
+  });
+
+  it("submitProject locks progress row and returns 409 when racing with approval or concurrent submission", async () => {
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+    loadOrSyncUserPathProgressMock.mockResolvedValue({
+      items: [
+        {
+          progressId: "prog-1",
+          status: "NOT_SUBMITTED",
+          latestSubmission: null,
+          pathProject: { id: UUID_2, projectId: UUID_3 },
+        },
+      ],
+    });
+    verifyRepoMock.mockResolvedValue({
+      canonicalUrl: "https://github.com/octocat/repo",
+      owner: "octocat",
+      repo: "repo",
+      branchName: "main",
+      commitSha: "a".repeat(40),
+      verificationStatus: "VERIFIED",
+      metadata: {},
+    });
+
+    const txApproved = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      userProjectProgress: {
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          id: "prog-1",
+          status: "APPROVED",
+          submissions: [{ version: 1, submittedAt: new Date(Date.now() - 120_000) }],
+        }),
+      },
+    };
+    prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof txApproved) => Promise<unknown>) =>
+      cb(txApproved),
+    );
+
+    const req = {
+      user: { sub: "student-1" },
+      params: { projectId: UUID_3 },
+      body: { repositoryUrl: "https://github.com/octocat/repo" },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await submitProject(req, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe("PROJECT_ALREADY_APPROVED");
+    expect(txApproved.$queryRaw).toHaveBeenCalledTimes(1);
+
+    prismaMock.$transaction.mockRejectedValueOnce({ code: "P2002" });
+    const resConflict = createMockResponse();
+    await submitProject(req, resConflict);
+    expect(resConflict.statusCode).toBe(409);
+    expect(resConflict.body.code).toBe("SUBMISSION_CONFLICT");
+  });
+
+  it("submitProject enforces cooldown and max submission limits before calling GitHub", async () => {
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+    loadOrSyncUserPathProgressMock.mockResolvedValueOnce({
+      items: [
+        {
+          progressId: "prog-1",
+          status: "SUBMITTED",
+          latestSubmission: { version: 1, submittedAt: new Date() },
+          pathProject: { id: UUID_2, projectId: UUID_3 },
+        },
+      ],
+    });
+
+    const rateRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/octocat/repo" },
+      } as unknown as Request,
+      rateRes,
+    );
+    expect(rateRes.statusCode).toBe(429);
+    expect(rateRes.body.code).toBe("SUBMISSION_RATE_LIMITED");
+    expect(verifyRepoMock).not.toHaveBeenCalled();
+
+    loadOrSyncUserPathProgressMock.mockResolvedValueOnce({
+      items: [
+        {
+          progressId: "prog-1",
+          status: "CHANGES_REQUESTED",
+          latestSubmission: { version: 20, submittedAt: new Date(0) },
+          pathProject: { id: UUID_2, projectId: UUID_3 },
+        },
+      ],
+    });
+
+    const capRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/octocat/repo" },
+      } as unknown as Request,
+      capRes,
+    );
+    expect(capRes.statusCode).toBe(429);
+    expect(capRes.body.code).toBe("SUBMISSION_LIMIT_REACHED");
+    expect(verifyRepoMock).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 for invalid UUID path and query parameters without hitting Prisma", async () => {
+    const detailRes = createMockResponse();
+    await getProjectDetail(
+      { user: { sub: "u1" }, params: { projectId: "not-a-uuid" } } as unknown as Request,
+      detailRes,
+    );
+    expect(detailRes.statusCode).toBe(400);
+    expect(detailRes.body.code).toBe("INVALID_PROJECT_ID");
+
+    const adminDetailRes = createMockResponse();
+    await getProjectById({ params: { id: "bad-id" } } as unknown as Request, adminDetailRes);
+    expect(adminDetailRes.statusCode).toBe(400);
+    expect(adminDetailRes.body.code).toBe("INVALID_PROJECT_ID");
+
+    const reviewRes = createMockResponse();
+    await reviewProjectSubmission(
+      { user: { sub: "a1" }, params: { submissionId: "bad-id" }, body: { status: "APPROVED" } } as unknown as Request,
+      reviewRes,
+    );
+    expect(reviewRes.statusCode).toBe(400);
+    expect(reviewRes.body.code).toBe("INVALID_SUBMISSION_ID");
+  });
+
+  it("paginates admin projects and project submissions lists", async () => {
+    prismaMock.project.count.mockResolvedValue(25);
+    prismaMock.project.findMany.mockResolvedValue([]);
+    const projRes = createMockResponse();
+    await listProjects({ query: { page: "2", limit: "10" } } as unknown as Request, projRes);
+    expect(projRes.statusCode).toBe(200);
+    expect(projRes.body).toEqual({
+      items: [],
+      pagination: { page: 2, limit: 10, total: 25, totalPages: 3 },
+    });
+
+    prismaMock.projectSubmission.count.mockResolvedValue(120);
+    prismaMock.projectSubmission.findMany.mockResolvedValue([]);
+    const subRes = createMockResponse();
+    await listProjectSubmissions({ query: { page: "3", limit: "50" } } as unknown as Request, subRes);
+    expect(subRes.statusCode).toBe(200);
+    expect(subRes.body).toEqual({
+      items: [],
+      pagination: { page: 3, limit: 50, total: 120, totalPages: 3 },
+    });
+  });
+
+  it("updatePath blocks removing a learning node that is referenced by a PathProject", async () => {
+    prismaMock.path.findUnique.mockResolvedValue({
+      id: UUID_1,
+      roleId: "role-1",
+      pathNodes: [{ order: 1, node: { id: UUID_2 } }],
+    });
+    const tx = {
+      userNodeProgress: { count: vi.fn().mockResolvedValue(0) },
+      pathProject: {
+        findMany: vi.fn().mockResolvedValue([{ nodeId: UUID_2, projectId: UUID_3 }]),
+      },
+    };
+    prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    );
+
+    const req = {
+      params: { id: UUID_1 },
+      body: { technologiesJson: [] },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await updatePath(req, res);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe("NODE_HAS_LINKED_PROJECTS");
+    expect(syncSharedPathNodesMock).not.toHaveBeenCalled();
+  });
+
+  it("syncPathProjects rejects FS_1 ordered before FS_0 using Project.stage", async () => {
+    prismaMock.path.findUnique.mockResolvedValue({
+      id: UUID_1,
+      pathNodes: [],
+      pathProjects: [],
+    });
+    prismaMock.project.findMany.mockResolvedValue([
+      { id: UUID_3, status: "PUBLISHED", stage: "FS_1" },
+      { id: UUID_2, status: "PUBLISHED", stage: "FS_0" },
+    ]);
+
+    const badOrderReq = {
+      params: { pathId: UUID_1 },
+      body: {
+        projects: [
+          { projectId: UUID_3, nodeId: null, order: 1 },
+          { projectId: UUID_2, nodeId: null, order: 2 },
+        ],
+      },
+    } as unknown as Request;
+    const badOrderRes = createMockResponse();
+    await syncPathProjects(badOrderReq, badOrderRes);
+    expect(badOrderRes.statusCode).toBe(422);
+    expect(badOrderRes.body.code).toBe("INVALID_STAGE_ORDER");
+  });
+
+  it("seedProjects only attaches MERN pilot to MERN/React+Node stacks, not Java or Python Full Stack", () => {
+    const reactNode = { id: "n-react", title: "React.js", technologies: ["React"] };
+    const nodeBackend = { id: "n-node", title: "Node & Express", technologies: ["Node.js", "Express"] };
+    const javaBackend = { id: "n-java", title: "Spring Boot", technologies: ["Java", "Spring Boot"] };
+    const pythonBackend = { id: "n-py", title: "Django", technologies: ["Python", "Django"] };
+
+    const mernLinks = buildDefaultPathProjectLinks({
+      id: "p-mern",
+      title: "MERN Full Stack",
+      role: { title: "Full Stack Developer" },
+      pathNodes: [{ node: reactNode }, { node: nodeBackend }],
+    });
+    expect(mernLinks.map((l) => l.slug)).toEqual([
+      "pilot-react-portfolio",
+      "fs0-general-ecommerce",
+      "pilot-mern-task-manager",
+      "fs1-individual-real-product",
+    ]);
+
+    const javaLinks = buildDefaultPathProjectLinks({
+      id: "p-java",
+      title: "Java Full Stack",
+      role: { title: "Full Stack Developer" },
+      pathNodes: [{ node: reactNode }, { node: javaBackend }],
+    });
+    expect(javaLinks.map((l) => l.slug)).toEqual([
+      "pilot-react-portfolio",
+      "fs0-general-ecommerce",
+      "fs1-individual-real-product",
+    ]);
+
+    const pythonLinks = buildDefaultPathProjectLinks({
+      id: "p-py",
+      title: "Python Full Stack",
+      role: { title: "Full Stack Developer" },
+      pathNodes: [{ node: pythonBackend }],
+    });
+    expect(pythonLinks.map((l) => l.slug)).toEqual([
+      "fs0-general-ecommerce",
+      "fs1-individual-real-product",
+    ]);
+  });
+
+  it("enforces 401/403 auth boundaries and 403/422 controller validation paths", async () => {
+    const next = vi.fn();
+    const unauthRes = createMockResponse();
+    verifyAccessToken({ headers: {} } as unknown as Request, unauthRes, next);
+    expect(unauthRes.statusCode).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+
+    const forbiddenRes = createMockResponse();
+    adminAuth({ user: { sub: "s1", role: "STUDENT" } } as unknown as Request, forbiddenRes, next);
+    expect(forbiddenRes.statusCode).toBe(403);
+    expect(forbiddenRes.body.code).toBe("ADMIN_REQUIRED");
+    expect(next).not.toHaveBeenCalled();
+
+    adminAuth({ user: { sub: "a1", role: "ADMIN" } } as unknown as Request, createMockResponse(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+
+    const submitNoAuth = createMockResponse();
+    await submitProject({ params: { projectId: UUID_1 }, body: {} } as unknown as Request, submitNoAuth);
+    expect(submitNoAuth.statusCode).toBe(401);
+
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+    loadOrSyncUserPathProgressMock.mockResolvedValue({
+      items: [
+        {
+          progressId: "prog-1",
+          status: "LOCKED",
+          latestSubmission: null,
+          pathProject: { id: UUID_2, projectId: UUID_3 },
+        },
+      ],
+    });
+    const submitLocked = createMockResponse();
+    await submitProject(
+      { user: { sub: "student-1" }, params: { projectId: UUID_3 }, body: {} } as unknown as Request,
+      submitLocked,
+    );
+    expect(submitLocked.statusCode).toBe(403);
+    expect(submitLocked.body.code).toBe("PROJECT_LOCKED");
+
+    const createNoAuth = createMockResponse();
+    await createProject({ body: {} } as unknown as Request, createNoAuth);
+    expect(createNoAuth.statusCode).toBe(401);
+
+    const createInvalid = createMockResponse();
+    await createProject({ user: { sub: "a1" }, body: {} } as unknown as Request, createInvalid);
+    expect(createInvalid.statusCode).toBe(422);
+
+    const changesWithoutNote = createMockResponse();
+    await reviewProjectSubmission(
+      { user: { sub: "a1" }, params: { submissionId: UUID_1 }, body: { status: "CHANGES_REQUESTED" } } as unknown as Request,
+      changesWithoutNote,
+    );
+    expect(changesWithoutNote.statusCode).toBe(422);
+    expect(changesWithoutNote.body.code).toBe("FEEDBACK_REQUIRED");
+  });
+
+  it("reviewProjectSubmission preserves prior decisionNote when moving to UNDER_REVIEW without a new note", async () => {
+    let capturedDecisionNote: string | null | undefined;
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          userId: "student-1",
+          userPathId: "up-1",
+          progressId: "prog-1",
+          status: "RESUBMITTED",
+          decisionNote: "Please add unit tests for auth",
+          progress: { id: "prog-1", latestSubmissionId: UUID_1, status: "RESUBMITTED" },
+          project: { id: UUID_2, title: "MERN Project" },
+          pathProject: { id: UUID_3, nodeId: null, isProgressionRequirement: true },
+          userPath: { path: { id: UUID_4, roleId: "role-1" }, nodes: [] },
+        }),
+        updateMany: vi.fn().mockImplementation(async (args: { data: { decisionNote: string | null } }) => {
+          capturedDecisionNote = args.data.decisionNote;
+          return { count: 1 };
+        }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          status: "UNDER_REVIEW",
+          decisionNote: "Please add unit tests for auth",
+        }),
+      },
+      userProjectProgress: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    );
+
+    const res = createMockResponse();
+    await reviewProjectSubmission(
+      {
+        user: { sub: "admin-1" },
+        params: { submissionId: UUID_1 },
+        body: { status: "UNDER_REVIEW" },
+      } as unknown as Request,
+      res,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(capturedDecisionNote).toBe("Please add unit tests for auth");
+  });
+});

@@ -125,27 +125,49 @@ export const classifyRoleUsers = (users: RolePeerUser[]) => {
   return { learners: rankedLearners, alumni: sortedAlumni };
 };
 
+const peerContextSelect = {
+  userId: true,
+  pathId: true,
+  user: { select: { role: true, isActive: true } },
+  path: {
+    select: {
+      title: true,
+      role: { select: { id: true, title: true } },
+    },
+  },
+} as const;
+
+const validatePeerPathContext = (
+  userPath: {
+    userId: string;
+    pathId: string;
+    user: { role: string; isActive: boolean };
+    path: { title: string; role: { id: string; title: string } };
+  } | null,
+) => {
+  if (!userPath) throw new PeerUnavailableError("Choose a learning path before joining peers.");
+  if (!userPath.user.isActive || userPath.user.role !== "STUDENT") {
+    throw new PeerUnavailableError("Peer communities are available only to students.");
+  }
+  return { activePath: userPath, role: userPath.path.role };
+};
+
 export const getPeerContext = async (db: DatabaseClient, userId: string) => {
   const activePath = await db.userPath.findFirst({
     where: { userId, isActive: true },
-    select: {
-      userId: true,
-      pathId: true,
-      user: { select: { role: true, isActive: true } },
-      path: {
-        select: {
-          title: true,
-          role: { select: { id: true, title: true } },
-        },
-      },
-    },
+    select: peerContextSelect,
   });
 
-  if (!activePath) throw new PeerUnavailableError("Choose a learning path before joining peers.");
-  if (!activePath.user.isActive || activePath.user.role !== "STUDENT") {
-    throw new PeerUnavailableError("Peer communities are available only to students.");
-  }
-  return { activePath, role: activePath.path.role };
+  return validatePeerPathContext(activePath);
+};
+
+export const getPeerContextByUserPathId = async (db: DatabaseClient, userPathId: string) => {
+  const userPath = await db.userPath.findUnique({
+    where: { id: userPathId },
+    select: peerContextSelect,
+  });
+
+  return validatePeerPathContext(userPath);
 };
 
 export const getRolePeerData = async (db: DatabaseClient, roleId: string) => {

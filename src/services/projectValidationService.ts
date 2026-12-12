@@ -55,6 +55,25 @@ const trimmedText = (value: unknown) => (typeof value === "string" ? value.trim(
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export const PROJECT_INPUT_LIMITS = {
+  titleMax: 200,
+  descriptionMax: 2000,
+  problemStatementMax: 10000,
+  submissionInstructionsMax: 5000,
+  listMaxItems: 30,
+  listItemMaxLength: 500,
+  rubricMaxItems: 30,
+  rubricKeyMax: 100,
+  rubricTitleMax: 150,
+  rubricDescriptionMax: 1000,
+  resourceMaxItems: 20,
+  resourceTitleMax: 200,
+  resourceUrlMax: 2048,
+} as const;
+
+export const isValidUuid = (value: unknown): value is string =>
+  typeof value === "string" && uuidPattern.test(value.trim());
+
 export const normalizeSlug = (rawSlug: unknown, fallbackTitle = ""): string => {
   const source = trimmedText(rawSlug) || trimmedText(fallbackTitle).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (!source || source.length > 100 || !slugPattern.test(source)) {
@@ -83,18 +102,33 @@ const normalizeStringList = (value: unknown, fieldName: string): string[] => {
   if (!Array.isArray(value)) {
     throw new ProjectValidationError(`${fieldName} must be an array of strings.`);
   }
-  return value.map((item) => trimmedText(item)).filter(Boolean);
+  const items = value.map((item) => trimmedText(item)).filter(Boolean);
+  if (items.length > PROJECT_INPUT_LIMITS.listMaxItems) {
+    throw new ProjectValidationError(
+      `${fieldName} cannot have more than ${PROJECT_INPUT_LIMITS.listMaxItems} items.`,
+      "PROJECT_LIST_TOO_LONG",
+    );
+  }
+  for (const item of items) {
+    if (item.length > PROJECT_INPUT_LIMITS.listItemMaxLength) {
+      throw new ProjectValidationError(
+        `Each item in ${fieldName} must be ${PROJECT_INPUT_LIMITS.listItemMaxLength} characters or fewer.`,
+        "PROJECT_FIELD_TOO_LONG",
+      );
+    }
+  }
+  return items;
 };
 
-const isSafeHttpUrl = (rawUrl: string, allowHttp = true) => {
+const validatePublicHttpsUrl = (rawUrl: string): string | null => {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) return false;
-    if (parsed.protocol === "https:") return true;
-    if (allowHttp && parsed.protocol === "http:") return true;
-    return false;
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || isPrivateOrLocalHost(parsed.hostname)) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
-    return false;
+    return null;
   }
 };
 
@@ -131,6 +165,12 @@ const normalizeRubric = (value: unknown): RubricCriterion[] => {
   if (!Array.isArray(value)) {
     throw new ProjectValidationError("Evaluation rubric must be an array.", "INVALID_RUBRIC");
   }
+  if (value.length > PROJECT_INPUT_LIMITS.rubricMaxItems) {
+    throw new ProjectValidationError(
+      `Evaluation rubric cannot have more than ${PROJECT_INPUT_LIMITS.rubricMaxItems} criteria.`,
+      "INVALID_RUBRIC",
+    );
+  }
   const keys = new Set<string>();
   return value.map((item, index) => {
     if (!isRecord(item)) {
@@ -142,6 +182,13 @@ const normalizeRubric = (value: unknown): RubricCriterion[] => {
     const key = trimmedText(item.key) || title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `criterion-${index + 1}`;
     if (!title || !description) {
       throw new ProjectValidationError(`Rubric criterion ${index + 1} requires a title and description.`, "INVALID_RUBRIC");
+    }
+    if (
+      title.length > PROJECT_INPUT_LIMITS.rubricTitleMax
+      || description.length > PROJECT_INPUT_LIMITS.rubricDescriptionMax
+      || key.length > PROJECT_INPUT_LIMITS.rubricKeyMax
+    ) {
+      throw new ProjectValidationError(`Rubric criterion "${title}" exceeds maximum allowed length.`, "INVALID_RUBRIC");
     }
     if (!RUBRIC_DIMENSIONS.has(dimension)) {
       throw new ProjectValidationError(`Rubric criterion "${title}" has an unsupported evaluation dimension.`, "INVALID_RUBRIC");
@@ -165,20 +212,41 @@ const normalizeReferenceResources = (value: unknown): ProjectReferenceResource[]
   if (!Array.isArray(value)) {
     throw new ProjectValidationError("Reference resources must be an array.", "INVALID_REFERENCE_RESOURCES");
   }
+  if (value.length > PROJECT_INPUT_LIMITS.resourceMaxItems) {
+    throw new ProjectValidationError(
+      `Reference resources cannot exceed ${PROJECT_INPUT_LIMITS.resourceMaxItems} items.`,
+      "INVALID_REFERENCE_RESOURCES",
+    );
+  }
   return value.map((item, index) => {
     if (!isRecord(item)) {
       throw new ProjectValidationError(`Reference resource ${index + 1} must be an object.`, "INVALID_REFERENCE_RESOURCES");
     }
     const title = trimmedText(item.title);
-    const url = trimmedText(item.url);
+    const rawUrl = trimmedText(item.url);
     const rawType = (trimmedText(item.type) || "DOCUMENTATION").toUpperCase() as ProjectReferenceResource["type"];
-    if (!title || !url || !isSafeHttpUrl(url)) {
-      throw new ProjectValidationError(`Reference resource ${index + 1} requires a title and valid http/https URL.`, "INVALID_REFERENCE_RESOURCES");
+    if (
+      !title
+      || title.length > PROJECT_INPUT_LIMITS.resourceTitleMax
+      || !rawUrl
+      || rawUrl.length > PROJECT_INPUT_LIMITS.resourceUrlMax
+    ) {
+      throw new ProjectValidationError(
+        `Reference resource ${index + 1} requires a valid title and URL within length limits.`,
+        "INVALID_REFERENCE_RESOURCES",
+      );
+    }
+    const safeUrl = validatePublicHttpsUrl(rawUrl);
+    if (!safeUrl) {
+      throw new ProjectValidationError(
+        `Reference resource ${index + 1} must use a public https:// URL.`,
+        "INVALID_REFERENCE_RESOURCES",
+      );
     }
     if (!RESOURCE_TYPES.has(rawType)) {
       throw new ProjectValidationError(`Reference resource ${index + 1} has an unsupported type.`, "INVALID_REFERENCE_RESOURCES");
     }
-    return { title, url, type: rawType };
+    return { title, url: safeUrl, type: rawType };
   });
 };
 
@@ -194,6 +262,17 @@ export const normalizeProjectInput = (body: unknown): NormalizedProjectInput => 
     throw new ProjectValidationError(
       "Title, description, problem statement, and submission instructions are required.",
       "MISSING_PROJECT_FIELDS",
+    );
+  }
+  if (
+    title.length > PROJECT_INPUT_LIMITS.titleMax
+    || description.length > PROJECT_INPUT_LIMITS.descriptionMax
+    || problemStatement.length > PROJECT_INPUT_LIMITS.problemStatementMax
+    || submissionInstructions.length > PROJECT_INPUT_LIMITS.submissionInstructionsMax
+  ) {
+    throw new ProjectValidationError(
+      "One or more project text fields exceed the maximum allowed length.",
+      "PROJECT_FIELD_TOO_LONG",
     );
   }
   const stage = normalizeSupportedStage(body.stage);
@@ -260,16 +339,32 @@ export const normalizePathProjectsInput = (value: unknown): NormalizedPathProjec
     seenProjects.add(projectId);
     seenOrders.add(order);
 
-    const stage = normalizeSupportedStage(item.stage);
+    const stage = item.stage === undefined || item.stage === null || item.stage === ""
+      ? undefined
+      : normalizeSupportedStage(item.stage);
     return {
       projectId,
       nodeId: rawNodeId,
       order,
-      stage,
+      ...(stage ? { stage } : {}),
       isProgressionRequirement: item.isProgressionRequirement !== false,
       requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit === true,
     };
   });
 
-  return items.sort((left, right) => left.order - right.order);
+  const sorted = items.sort((left, right) => left.order - right.order);
+  if (sorted.every((item) => item.stage !== undefined)) {
+    let seenFs1 = false;
+    for (const item of sorted) {
+      if (item.stage === "FS_1") {
+        seenFs1 = true;
+      } else if (seenFs1) {
+        throw new ProjectValidationError(
+          "FS_0 projects must be ordered before FS_1 projects.",
+          "INVALID_STAGE_ORDER",
+        );
+      }
+    }
+  }
+  return sorted;
 };

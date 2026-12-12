@@ -1,17 +1,20 @@
 import { Request, Response } from "express";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
-import { normalizeLearningNodes } from "../services/learningNodeService";
-import { syncNodeProgress } from "../services/nodeProgressService";
-import { syncProjectProgress } from "../services/projectProgressionService";
+import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
+import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import {
   GitHubRepoValidationError,
   verifyAndFetchGitHubRepoSnapshot,
 } from "../services/githubRepoService";
 import {
+  isValidUuid,
   ProjectValidationError,
   validateOptionalLiveUrl,
 } from "../services/projectValidationService";
+
+const MAX_SUBMISSIONS_PER_PROGRESS = 20;
+const SUBMISSION_COOLDOWN_MS = 60_000;
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 
@@ -22,6 +25,20 @@ const sendError = (
   code: string,
   details: unknown = {},
 ) => res.status(status).json({ message, code, details });
+
+class SubmissionStateError extends Error {
+  status: number;
+  code: string;
+  details: Record<string, unknown>;
+
+  constructor(status: number, message: string, code: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "SubmissionStateError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
 
 const serializeProjectSpec = (project: {
   id: string;
@@ -72,17 +89,14 @@ export const getMyProjects = async (req: Request, res: Response) => {
   try {
     const userPath = await prisma.userPath.findFirst({
       where: { userId, isActive: true },
-      include: { path: { select: { id: true, title: true, technologiesJson: true } } },
+      include: { path: { select: { id: true, title: true, ...pathNodesInclude } } },
     });
     if (!userPath) {
       return sendError(res, 404, "No active learning path found.", "ACTIVE_PATH_NOT_FOUND");
     }
 
-    const nodes = normalizeLearningNodes(userPath.path.technologiesJson);
-    const synced = await prisma.$transaction(async (tx) => {
-      await syncNodeProgress(tx, userPath.id, nodes);
-      return syncProjectProgress(tx, userPath.id, userPath.path.id);
-    });
+    const nodes = toLearningNodes(userPath.path.pathNodes);
+    const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
     const nodeMap = new Map(synced.nodeProgress.map((item) => [item.nodeId, item]));
     return res.json({
@@ -98,7 +112,7 @@ export const getMyProjects = async (req: Request, res: Response) => {
           slug: entry.pathProject.project.slug,
           title: entry.pathProject.project.title,
           description: entry.pathProject.project.description,
-          stage: entry.pathProject.stage,
+          stage: entry.pathProject.project.stage,
           mode: entry.pathProject.project.mode,
           nodeId: entry.pathProject.nodeId,
           nodeTitle: entry.pathProject.node?.title ?? linkedNode?.nodeTitle ?? null,
@@ -124,23 +138,20 @@ export const getMyProjects = async (req: Request, res: Response) => {
 export const getProjectDetail = async (req: Request, res: Response) => {
   const userId = req.user?.sub;
   if (!userId) return sendError(res, 401, "Authentication required.", "UNAUTHENTICATED");
-  const projectId = typeof req.params.projectId === "string" ? req.params.projectId : "";
-  if (!projectId) return sendError(res, 400, "Project ID is required.", "INVALID_PROJECT_ID");
+  const projectId = typeof req.params.projectId === "string" ? req.params.projectId.trim() : "";
+  if (!isValidUuid(projectId)) return sendError(res, 400, "Valid Project ID is required.", "INVALID_PROJECT_ID");
 
   try {
     const userPath = await prisma.userPath.findFirst({
       where: { userId, isActive: true },
-      include: { path: { select: { id: true, title: true, technologiesJson: true } } },
+      include: { path: { select: { id: true, title: true, ...pathNodesInclude } } },
     });
     if (!userPath) {
       return sendError(res, 404, "No active learning path found.", "ACTIVE_PATH_NOT_FOUND");
     }
 
-    const nodes = normalizeLearningNodes(userPath.path.technologiesJson);
-    const synced = await prisma.$transaction(async (tx) => {
-      await syncNodeProgress(tx, userPath.id, nodes);
-      return syncProjectProgress(tx, userPath.id, userPath.path.id);
-    });
+    const nodes = toLearningNodes(userPath.path.pathNodes);
+    const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
     const entry = synced.items.find((item) => item.pathProject.projectId === projectId);
     if (!entry) {
@@ -188,7 +199,7 @@ export const getProjectDetail = async (req: Request, res: Response) => {
         nodeTitle: entry.pathProject.node?.title ?? linkedNode?.nodeTitle ?? null,
         nodeStatus: linkedNode?.status ?? null,
         order: entry.pathProject.order,
-        stage: entry.pathProject.stage,
+        stage: entry.pathProject.project.stage,
         isProgressionRequirement: entry.pathProject.isProgressionRequirement,
         requireNodeAssessmentBeforeSubmit: entry.pathProject.requireNodeAssessmentBeforeSubmit,
       },
@@ -210,8 +221,8 @@ export const getProjectDetail = async (req: Request, res: Response) => {
 export const submitProject = async (req: Request, res: Response) => {
   const userId = req.user?.sub;
   if (!userId) return sendError(res, 401, "Authentication required.", "UNAUTHENTICATED");
-  const projectId = typeof req.params.projectId === "string" ? req.params.projectId : "";
-  if (!projectId) return sendError(res, 400, "Project ID is required.", "INVALID_PROJECT_ID");
+  const projectId = typeof req.params.projectId === "string" ? req.params.projectId.trim() : "";
+  if (!isValidUuid(projectId)) return sendError(res, 400, "Valid Project ID is required.", "INVALID_PROJECT_ID");
 
   const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() : "";
   if (notes.length > 5000) {
@@ -221,17 +232,14 @@ export const submitProject = async (req: Request, res: Response) => {
   try {
     const userPath = await prisma.userPath.findFirst({
       where: { userId, isActive: true },
-      include: { path: { select: { id: true, title: true, technologiesJson: true } } },
+      include: { path: { select: { id: true, title: true, ...pathNodesInclude } } },
     });
     if (!userPath) {
       return sendError(res, 404, "No active learning path found.", "ACTIVE_PATH_NOT_FOUND");
     }
 
-    const nodes = normalizeLearningNodes(userPath.path.technologiesJson);
-    const synced = await prisma.$transaction(async (tx) => {
-      await syncNodeProgress(tx, userPath.id, nodes);
-      return syncProjectProgress(tx, userPath.id, userPath.path.id);
-    });
+    const nodes = toLearningNodes(userPath.path.pathNodes);
+    const synced = await loadOrSyncUserPathProgress(userPath.id, userPath.path.id, nodes);
 
     const entry = synced.items.find((item) => item.pathProject.projectId === projectId);
     if (!entry) {
@@ -261,26 +269,86 @@ export const submitProject = async (req: Request, res: Response) => {
         "PROJECT_ALREADY_APPROVED",
       );
     }
+    if (entry.latestSubmission && entry.latestSubmission.version >= MAX_SUBMISSIONS_PER_PROGRESS) {
+      return sendError(
+        res,
+        429,
+        `Maximum submission limit (${MAX_SUBMISSIONS_PER_PROGRESS}) reached for this project.`,
+        "SUBMISSION_LIMIT_REACHED",
+      );
+    }
+    if (
+      (entry.status === "SUBMITTED" || entry.status === "RESUBMITTED")
+      && entry.latestSubmission?.submittedAt
+      && Date.now() - new Date(entry.latestSubmission.submittedAt).getTime() < SUBMISSION_COOLDOWN_MS
+    ) {
+      return sendError(
+        res,
+        429,
+        "Please wait at least 60 seconds before overwriting a pending submission.",
+        "SUBMISSION_RATE_LIMITED",
+      );
+    }
 
     const liveUrl = validateOptionalLiveUrl(req.body?.liveUrl);
     const repoSnapshot = await verifyAndFetchGitHubRepoSnapshot(req.body?.repositoryUrl);
 
     const created = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "UserProjectProgress" WHERE "id" = ${entry.progressId} FOR UPDATE`;
+
       const currentProgress = await tx.userProjectProgress.findUniqueOrThrow({
         where: { id: entry.progressId },
         include: {
           submissions: {
             orderBy: { version: "desc" },
             take: 1,
-            select: { version: true },
+            select: { version: true, submittedAt: true },
           },
         },
       });
-      if (currentProgress.status === "UNDER_REVIEW" || currentProgress.status === "APPROVED" || currentProgress.status === "LOCKED") {
-        throw new ProjectValidationError("Project cannot accept a submission in its current state.", "INVALID_SUBMISSION_STATE");
+      if (currentProgress.status === "LOCKED") {
+        throw new SubmissionStateError(
+          403,
+          "Complete the prerequisite learning milestone before submitting this project.",
+          "PROJECT_LOCKED",
+        );
+      }
+      if (currentProgress.status === "UNDER_REVIEW") {
+        throw new SubmissionStateError(
+          409,
+          "Your latest submission is currently under review. Wait for review feedback before resubmitting.",
+          "SUBMISSION_UNDER_REVIEW",
+        );
+      }
+      if (currentProgress.status === "APPROVED") {
+        throw new SubmissionStateError(
+          409,
+          "This project is already approved.",
+          "PROJECT_ALREADY_APPROVED",
+        );
       }
 
-      const nextVersion = (currentProgress.submissions[0]?.version ?? 0) + 1;
+      const latestVersion = currentProgress.submissions[0];
+      if ((latestVersion?.version ?? 0) >= MAX_SUBMISSIONS_PER_PROGRESS) {
+        throw new SubmissionStateError(
+          429,
+          `Maximum submission limit (${MAX_SUBMISSIONS_PER_PROGRESS}) reached for this project.`,
+          "SUBMISSION_LIMIT_REACHED",
+        );
+      }
+      if (
+        (currentProgress.status === "SUBMITTED" || currentProgress.status === "RESUBMITTED")
+        && latestVersion?.submittedAt
+        && Date.now() - latestVersion.submittedAt.getTime() < SUBMISSION_COOLDOWN_MS
+      ) {
+        throw new SubmissionStateError(
+          429,
+          "Please wait at least 60 seconds before overwriting a pending submission.",
+          "SUBMISSION_RATE_LIMITED",
+        );
+      }
+
+      const nextVersion = (latestVersion?.version ?? 0) + 1;
       const nextStatus = nextVersion === 1 ? "SUBMITTED" : "RESUBMITTED";
 
       const submission = await tx.projectSubmission.create({
@@ -323,8 +391,19 @@ export const submitProject = async (req: Request, res: Response) => {
     if (error instanceof GitHubRepoValidationError) {
       return sendError(res, error.status, error.message, error.code, error.details);
     }
+    if (error instanceof SubmissionStateError) {
+      return sendError(res, error.status, error.message, error.code, error.details);
+    }
     if (error instanceof ProjectValidationError) {
       return sendError(res, 422, error.message, error.code, error.details);
+    }
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      return sendError(
+        res,
+        409,
+        "A concurrent submission is already being processed. Please try again.",
+        "SUBMISSION_CONFLICT",
+      );
     }
     console.error("Failed to submit project:", error);
     return sendError(res, 500, "Could not save your project submission.", "PROJECT_SUBMISSION_FAILED");

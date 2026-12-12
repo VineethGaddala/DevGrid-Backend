@@ -57,7 +57,7 @@ export interface NormalizedPathProjectInput {
   projectId: string;
   nodeId: string | null;
   order: number;
-  stage: SupportedProjectStage;
+  stage?: SupportedProjectStage;
   isProgressionRequirement: boolean;
   requireNodeAssessmentBeforeSubmit: boolean;
 }

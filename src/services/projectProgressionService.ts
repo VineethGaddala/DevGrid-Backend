@@ -1,5 +1,8 @@
 import { Prisma, ProgressStatus, UserProjectStatus } from "../generated/prisma/client";
+import { prisma, type DatabaseClient } from "../lib/prisma";
+import type { LearningNode } from "../types/learningPath";
 import type { SupportedProjectStage } from "../types/project";
+import { syncNodeProgress } from "./nodeProgressService";
 
 export interface PathProjectProgressRule {
   id: string;
@@ -67,10 +70,10 @@ export const isPathProgressionComplete = (
 };
 
 const loadPublishedPathProjects = async (
-  tx: Prisma.TransactionClient,
+  db: DatabaseClient,
   pathId: string,
 ) => {
-  return tx.pathProject.findMany({
+  const rows = await db.pathProject.findMany({
     where: {
       pathId,
       project: { status: "PUBLISHED" },
@@ -98,6 +101,33 @@ const loadPublishedPathProjects = async (
       },
     },
   });
+  return rows.map((row) => ({ ...row, stage: row.project.stage }));
+};
+
+const loadUserProjectProgress = async (
+  db: DatabaseClient,
+  userPathId: string,
+) => {
+  return db.userProjectProgress.findMany({
+    where: { userPathId },
+    include: {
+      latestSubmission: {
+        select: {
+          id: true,
+          version: true,
+          repositoryUrl: true,
+          branchName: true,
+          commitSha: true,
+          repoVerificationStatus: true,
+          liveUrl: true,
+          status: true,
+          decisionNote: true,
+          submittedAt: true,
+          reviewedAt: true,
+        },
+      },
+    },
+  });
 };
 
 export const syncProjectProgress = async (
@@ -105,44 +135,115 @@ export const syncProjectProgress = async (
   userPathId: string,
   pathId: string,
 ) => {
-  const [pathProjects, nodeProgress, existingProgress] = await Promise.all([
+  const [pathProjects, nodeProgress, initialProgress] = await Promise.all([
     loadPublishedPathProjects(tx, pathId),
     tx.userNodeProgress.findMany({
       where: { userPathId },
       orderBy: { order: "asc" },
       select: { id: true, nodeId: true, nodeTitle: true, order: true, status: true },
     }),
-    tx.userProjectProgress.findMany({
-      where: { userPathId },
-      include: {
-        latestSubmission: {
-          select: {
-            id: true,
-            version: true,
-            repositoryUrl: true,
-            branchName: true,
-            commitSha: true,
-            repoVerificationStatus: true,
-            liveUrl: true,
-            status: true,
-            decisionNote: true,
-            submittedAt: true,
-            reviewedAt: true,
-          },
-        },
-      },
-    }),
+    loadUserProjectProgress(tx, userPathId),
   ]);
 
   const nodeByNodeId = new Map(nodeProgress.map((node) => [node.nodeId, node]));
   const allNodesCompleted = nodeProgress.length > 0 && nodeProgress.every((node) => node.status === "COMPLETED");
-  const progressByPathProjectId = new Map(existingProgress.map((item) => [item.pathProjectId, item]));
 
-  const fs0RequiredApproved = pathProjects
-    .filter((item) => item.stage === "FS_0" && item.isProgressionRequirement)
+  let existingProgress = initialProgress;
+  let progressByPathProjectId = new Map(existingProgress.map((item) => [item.pathProjectId, item]));
+
+  const initialFs0RequiredApproved = pathProjects
+    .filter((item) => item.project.stage === "FS_0" && item.isProgressionRequirement)
     .every((item) => progressByPathProjectId.get(item.id)?.status === "APPROVED");
 
-  let priorRequiredApproved = true;
+  const initialPriorRequiredByStage: Record<SupportedProjectStage, boolean> = {
+    FS_0: true,
+    FS_1: true,
+  };
+  const missingRows: Array<{
+    userPathId: string;
+    pathProjectId: string;
+    projectId: string;
+    status: UserProjectStatus;
+  }> = [];
+
+  for (const pathProject of pathProjects) {
+    const projectStage = pathProject.project.stage;
+    const existing = progressByPathProjectId.get(pathProject.id);
+    if (existing) {
+      if (pathProject.isProgressionRequirement && existing.status !== "APPROVED") {
+        initialPriorRequiredByStage[projectStage] = false;
+      }
+      continue;
+    }
+
+    const unlocked = evaluateProjectUnlocked(
+      { ...pathProject, stage: projectStage },
+      nodeByNodeId,
+      allNodesCompleted,
+      initialPriorRequiredByStage[projectStage],
+      initialFs0RequiredApproved,
+    );
+    missingRows.push({
+      userPathId,
+      pathProjectId: pathProject.id,
+      projectId: pathProject.projectId,
+      status: unlocked ? "NOT_SUBMITTED" : "LOCKED",
+    });
+    if (pathProject.isProgressionRequirement) {
+      initialPriorRequiredByStage[projectStage] = false;
+    }
+  }
+
+  if (missingRows.length > 0) {
+    await tx.userProjectProgress.createMany({
+      data: missingRows,
+      skipDuplicates: true,
+    });
+    existingProgress = await loadUserProjectProgress(tx, userPathId);
+    progressByPathProjectId = new Map(existingProgress.map((item) => [item.pathProjectId, item]));
+  }
+
+  const unlockedNodeIds: string[] = [];
+  const hasActiveNode = nodeProgress.some((node) => node.status === "ACTIVE");
+  if (!hasActiveNode && nodeProgress.length > 1) {
+    const statusByPathProjectId = new Map(
+      existingProgress.map((item) => [item.pathProjectId, item.status]),
+    );
+    for (let index = 0; index < nodeProgress.length - 1; index += 1) {
+      const currentNode = nodeProgress[index];
+      const nextNode = nodeProgress[index + 1];
+      if (
+        currentNode
+        && nextNode
+        && currentNode.status === "COMPLETED"
+        && nextNode.status === "LOCKED"
+        && canNodeAdvancePastProjects(currentNode.nodeId, pathProjects, statusByPathProjectId)
+      ) {
+        const unlockedNode = await tx.userNodeProgress.updateMany({
+          where: { id: nextNode.id, status: "LOCKED" },
+          data: { status: "ACTIVE" },
+        });
+        if (unlockedNode.count > 0) {
+          nextNode.status = "ACTIVE";
+          unlockedNodeIds.push(nextNode.nodeId);
+        }
+        break;
+      }
+    }
+  }
+
+  const reconciledNodeByNodeId = new Map(nodeProgress.map((node) => [node.nodeId, node]));
+  const reconciledAllNodesCompleted =
+    nodeProgress.length > 0 && nodeProgress.every((node) => node.status === "COMPLETED");
+
+  const fs0RequiredApproved = pathProjects
+    .filter((item) => item.project.stage === "FS_0" && item.isProgressionRequirement)
+    .every((item) => progressByPathProjectId.get(item.id)?.status === "APPROVED");
+
+  const priorRequiredByStage: Record<SupportedProjectStage, boolean> = {
+    FS_0: true,
+    FS_1: true,
+  };
   const results: Array<{
     pathProject: typeof pathProjects[number];
     progressId: string;
@@ -154,45 +255,43 @@ export const syncProjectProgress = async (
 
   for (const pathProject of pathProjects) {
     const existing = progressByPathProjectId.get(pathProject.id);
+    if (!existing) continue;
+    const projectStage = pathProject.project.stage;
+
     const unlocked = evaluateProjectUnlocked(
-      pathProject,
-      nodeByNodeId,
-      allNodesCompleted,
-      priorRequiredApproved,
+      { ...pathProject, stage: projectStage },
+      reconciledNodeByNodeId,
+      reconciledAllNodesCompleted,
+      priorRequiredByStage[projectStage],
       fs0RequiredApproved,
     );
 
-    let effectiveStatus: UserProjectStatus;
-    let progressId: string;
-    let approvedAt: Date | null = existing?.approvedAt ?? null;
-    const latestSubmission = existing?.latestSubmission ?? null;
+    let effectiveStatus: UserProjectStatus = existing.status;
+    const progressId = existing.id;
+    let approvedAt: Date | null = existing.approvedAt ?? null;
+    const latestSubmission = existing.latestSubmission ?? null;
 
-    if (!existing) {
-      effectiveStatus = unlocked ? "NOT_SUBMITTED" : "LOCKED";
-      const created = await tx.userProjectProgress.create({
-        data: {
-          userPathId,
-          pathProjectId: pathProject.id,
-          projectId: pathProject.projectId,
-          status: effectiveStatus,
-        },
-        select: { id: true },
-      });
-      progressId = created.id;
-    } else if (existing.status === "LOCKED" && unlocked) {
-      effectiveStatus = "NOT_SUBMITTED";
-      await tx.userProjectProgress.update({
-        where: { id: existing.id },
+    if (existing.status === "LOCKED" && unlocked) {
+      const updated = await tx.userProjectProgress.updateMany({
+        where: { id: existing.id, status: "LOCKED" },
         data: { status: "NOT_SUBMITTED" },
       });
-      progressId = existing.id;
-    } else {
-      effectiveStatus = existing.status;
-      progressId = existing.id;
+      if (updated.count > 0) {
+        effectiveStatus = "NOT_SUBMITTED";
+      } else {
+        const current = await tx.userProjectProgress.findUnique({
+          where: { id: existing.id },
+          select: { status: true, approvedAt: true },
+        });
+        if (current) {
+          effectiveStatus = current.status;
+          approvedAt = current.approvedAt ?? approvedAt;
+        }
+      }
     }
 
     if (pathProject.isProgressionRequirement && effectiveStatus !== "APPROVED") {
-      priorRequiredApproved = false;
+      priorRequiredByStage[projectStage] = false;
     }
 
     results.push({
@@ -208,8 +307,124 @@ export const syncProjectProgress = async (
   return {
     items: results,
     nodeProgress,
-    allNodesCompleted,
+    allNodesCompleted: reconciledAllNodesCompleted,
+    unlockedNodeIds,
   };
+};
+
+export const loadOrSyncUserPathProgress = async (
+  userPathId: string,
+  pathId: string,
+  nodes: LearningNode[],
+  db = prisma,
+) => {
+  const [pathProjects, nodeProgress, existingProgress] = await Promise.all([
+    loadPublishedPathProjects(db, pathId),
+    db.userNodeProgress.findMany({
+      where: { userPathId },
+      orderBy: { order: "asc" },
+      select: { id: true, nodeId: true, nodeTitle: true, order: true, status: true },
+    }),
+    loadUserProjectProgress(db, userPathId),
+  ]);
+
+  const nodeByNodeId = new Map(nodeProgress.map((node) => [node.nodeId, node]));
+  const nodesNeedSync = nodes.some((node) => {
+    const existingNode = nodeByNodeId.get(node.id);
+    return !existingNode || existingNode.nodeTitle !== node.title || existingNode.order !== node.order;
+  });
+
+  const progressByPathProjectId = new Map(existingProgress.map((item) => [item.pathProjectId, item]));
+  const missingProjects = pathProjects.some((pathProject) => !progressByPathProjectId.has(pathProject.id));
+
+  let needsNodeReconcile = false;
+  if (!nodeProgress.some((node) => node.status === "ACTIVE") && nodeProgress.length > 1) {
+    const statusByPathProjectId = new Map(
+      existingProgress.map((item) => [item.pathProjectId, item.status]),
+    );
+    for (let index = 0; index < nodeProgress.length - 1; index += 1) {
+      const currentNode = nodeProgress[index];
+      const nextNode = nodeProgress[index + 1];
+      if (
+        currentNode
+        && nextNode
+        && currentNode.status === "COMPLETED"
+        && nextNode.status === "LOCKED"
+        && canNodeAdvancePastProjects(currentNode.nodeId, pathProjects, statusByPathProjectId)
+      ) {
+        needsNodeReconcile = true;
+        break;
+      }
+    }
+  }
+
+  if (nodesNeedSync || missingProjects || needsNodeReconcile) {
+    return db.$transaction(async (tx) => {
+      await syncNodeProgress(tx, userPathId, nodes);
+      return syncProjectProgress(tx, userPathId, pathId);
+    });
+  }
+
+  const allNodesCompleted = nodeProgress.length > 0 && nodeProgress.every((node) => node.status === "COMPLETED");
+  const fs0RequiredApproved = pathProjects
+    .filter((item) => item.project.stage === "FS_0" && item.isProgressionRequirement)
+    .every((item) => progressByPathProjectId.get(item.id)?.status === "APPROVED");
+  const priorRequiredByStage: Record<SupportedProjectStage, boolean> = {
+    FS_0: true,
+    FS_1: true,
+  };
+
+  let needsProjectUnlock = false;
+  const items = pathProjects.map((pathProject) => {
+    const existing = progressByPathProjectId.get(pathProject.id)!;
+    const projectStage = pathProject.project.stage;
+    const unlocked = evaluateProjectUnlocked(
+      { ...pathProject, stage: projectStage },
+      nodeByNodeId,
+      allNodesCompleted,
+      priorRequiredByStage[projectStage],
+      fs0RequiredApproved,
+    );
+    if (existing.status === "LOCKED" && unlocked) {
+      needsProjectUnlock = true;
+    }
+    if (pathProject.isProgressionRequirement && existing.status !== "APPROVED") {
+      priorRequiredByStage[projectStage] = false;
+    }
+    return {
+      pathProject,
+      progressId: existing.id,
+      status: existing.status,
+      unlocked: existing.status !== "LOCKED",
+      approvedAt: existing.approvedAt ?? null,
+      latestSubmission: existing.latestSubmission ?? null,
+    };
+  });
+
+  if (needsProjectUnlock) {
+    return db.$transaction(async (tx) => {
+      await syncNodeProgress(tx, userPathId, nodes);
+      return syncProjectProgress(tx, userPathId, pathId);
+    });
+  }
+
+  return {
+    items,
+    nodeProgress,
+    allNodesCompleted,
+    unlockedNodeIds: [] as string[],
+  };
+};
+
+const isSyncedPathCompleted = (
+  synced: Awaited<ReturnType<typeof syncProjectProgress>>,
+): boolean => {
+  const statusMap = new Map(synced.items.map((item) => [item.pathProject.id, item.status]));
+  return isPathProgressionComplete(
+    synced.nodeProgress.map((node) => node.status),
+    synced.items.map((item) => item.pathProject),
+    statusMap,
+  );
 };
 
 export const checkUserPathCompleted = async (
@@ -236,34 +451,16 @@ export const advanceProgressionAfterNodeMastery = async (
   pathId: string,
   nodeProgress: { id: string; nodeId: string; order: number },
 ) => {
-  const syncedBeforeUnlock = await syncProjectProgress(tx, userPathId, pathId);
-  const statusMap = new Map(syncedBeforeUnlock.items.map((item) => [item.pathProject.id, item.status]));
+  const synced = await syncProjectProgress(tx, userPathId, pathId);
+  const statusMap = new Map(synced.items.map((item) => [item.pathProject.id, item.status]));
   const canAdvance = canNodeAdvancePastProjects(
     nodeProgress.nodeId,
-    syncedBeforeUnlock.items.map((item) => item.pathProject),
+    synced.items.map((item) => item.pathProject),
     statusMap,
   );
 
-  let unlockedNextNodeId: string | null = null;
-  if (canAdvance) {
-    const nextNode = await tx.userNodeProgress.findFirst({
-      where: {
-        userPathId,
-        order: { gt: nodeProgress.order },
-      },
-      orderBy: { order: "asc" },
-    });
-    if (nextNode?.status === "LOCKED") {
-      await tx.userNodeProgress.update({
-        where: { id: nextNode.id },
-        data: { status: "ACTIVE" },
-      });
-      unlockedNextNodeId = nextNode.nodeId;
-      await syncProjectProgress(tx, userPathId, pathId);
-    }
-  }
-
-  const isPathCompleted = await checkUserPathCompleted(tx, userPathId, pathId);
+  const unlockedNextNodeId = synced.unlockedNodeIds[0] ?? null;
+  const isPathCompleted = isSyncedPathCompleted(synced);
   return { canAdvance, unlockedNextNodeId, isPathCompleted };
 };
 
@@ -274,10 +471,9 @@ export const advanceProgressionAfterProjectApproval = async (
   pathProject: { id: string; nodeId: string | null; isProgressionRequirement: boolean },
 ) => {
   let completedNode: { id: string; nodeId: string; nodeTitle: string; order: number } | null = null;
-  let unlockedNextNodeId: string | null = null;
 
   if (pathProject.nodeId) {
-    let nodeProgress = await tx.userNodeProgress.findUnique({
+    const nodeProgress = await tx.userNodeProgress.findUnique({
       where: { userPathId_nodeId: { userPathId, nodeId: pathProject.nodeId } },
     });
 
@@ -286,48 +482,23 @@ export const advanceProgressionAfterProjectApproval = async (
         where: { nodeId: pathProject.nodeId, status: "PUBLISHED" },
       });
       if (publishedAssessments === 0) {
-        nodeProgress = await tx.userNodeProgress.update({
+        const updatedNode = await tx.userNodeProgress.update({
           where: { id: nodeProgress.id },
           data: { status: "COMPLETED", completedAt: new Date() },
         });
         completedNode = {
-          id: nodeProgress.id,
-          nodeId: nodeProgress.nodeId,
-          nodeTitle: nodeProgress.nodeTitle,
-          order: nodeProgress.order,
+          id: updatedNode.id,
+          nodeId: updatedNode.nodeId,
+          nodeTitle: updatedNode.nodeTitle,
+          order: updatedNode.order,
         };
-      }
-    }
-
-    if (nodeProgress && nodeProgress.status === "COMPLETED") {
-      const synced = await syncProjectProgress(tx, userPathId, pathId);
-      const statusMap = new Map(synced.items.map((item) => [item.pathProject.id, item.status]));
-      const canAdvance = canNodeAdvancePastProjects(
-        pathProject.nodeId,
-        synced.items.map((item) => item.pathProject),
-        statusMap,
-      );
-      if (canAdvance) {
-        const nextNode = await tx.userNodeProgress.findFirst({
-          where: {
-            userPathId,
-            order: { gt: nodeProgress.order },
-          },
-          orderBy: { order: "asc" },
-        });
-        if (nextNode?.status === "LOCKED") {
-          await tx.userNodeProgress.update({
-            where: { id: nextNode.id },
-            data: { status: "ACTIVE" },
-          });
-          unlockedNextNodeId = nextNode.nodeId;
-        }
       }
     }
   }
 
-  await syncProjectProgress(tx, userPathId, pathId);
-  const isPathCompleted = await checkUserPathCompleted(tx, userPathId, pathId);
+  const synced = await syncProjectProgress(tx, userPathId, pathId);
+  const unlockedNextNodeId = synced.unlockedNodeIds[0] ?? null;
+  const isPathCompleted = isSyncedPathCompleted(synced);
 
   return {
     completedNode,

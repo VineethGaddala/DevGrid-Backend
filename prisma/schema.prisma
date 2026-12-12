@@ -31,10 +31,7 @@ model User {
 
   role UserRole @default(STUDENT)
 
-  isVerified Boolean @default(false)
-  isActive   Boolean @default(true)
-
-  lastLoginAt DateTime?
+  isActive Boolean @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -53,9 +50,8 @@ model User {
   assessmentsCreated     ResourceAssessment[]    @relation("AssessmentCreator")
   assessmentsPublished   ResourceAssessment[]    @relation("AssessmentPublisher")
   projectsCreated        Project[]               @relation("ProjectCreator")
-  projectSubmissions     ProjectSubmission[]     @relation("ProjectSubmitter")
-  projectSubmissionsReviewed ProjectSubmission[] @relation("SubmissionReviewer")
-  projectProgressApproved UserProjectProgress[]  @relation("ProjectProgressApprover")
+  projectSubmissions         ProjectSubmission[]   @relation("ProjectSubmitter")
+  projectSubmissionsReviewed ProjectSubmission[]   @relation("SubmissionReviewer")
 
   @@index([role])
   @@index([isActive])
@@ -128,9 +124,6 @@ model Path {
   roleId String
   role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
-  // Kept as a read-model while existing learner endpoints transition to the
-  // normalized node library. Admin writes always rebuild it from pathNodes.
-  technologiesJson Json @default("[]")
   pathNodes        PathNode[]
   pathProjects     PathProject[]
 
@@ -229,11 +222,9 @@ model UserNodeProgress {
   order     Int
   status    ProgressStatus @default(LOCKED)
 
-  completedAt                    DateTime?
-  completedByAssessmentAttemptId String?             @unique
-  completedByAssessmentAttempt   AssessmentAttempt?  @relation("CompletedNodeAttempt", fields: [completedByAssessmentAttemptId], references: [id], onDelete: SetNull)
-  assessmentAttempts             AssessmentAttempt[] @relation("NodeAssessmentAttempts")
-  updatedAt                      DateTime            @updatedAt
+  completedAt        DateTime?
+  assessmentAttempts AssessmentAttempt[] @relation("NodeAssessmentAttempts")
+  updatedAt          DateTime            @updatedAt
 
   @@unique([userPathId, nodeId])
   @@index([userPathId, order])
@@ -286,7 +277,6 @@ model ResourceAssessment {
   resourceUrlSnapshot      String
   nodeTechnologies         String[]
   transcriptFormat         String?
-  transcriptText           String?              @db.Text
   transcriptHash           String?
   transcriptSectionsJson   Json                 @default("[]")
   questionBankJson         Json                 @default("[]")
@@ -317,8 +307,6 @@ model AssessmentAttempt {
   nodeProgressId       String
   resourceAssessmentId String
   bankRevision         Int
-  nodeTitleSnapshot    String
-  technologiesSnapshot String[]
   status               AssessmentAttemptStatus @default(IN_PROGRESS)
   startedAt            DateTime                @default(now())
   completedAt          DateTime?
@@ -328,9 +316,8 @@ model AssessmentAttempt {
   user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   userPath              UserPath                 @relation(fields: [userPathId], references: [id], onDelete: Cascade)
   nodeProgress          UserNodeProgress         @relation("NodeAssessmentAttempts", fields: [nodeProgressId], references: [id], onDelete: Cascade)
-  resourceAssessment    ResourceAssessment       @relation(fields: [resourceAssessmentId], references: [id], onDelete: Cascade)
-  stageAttempts         AssessmentStageAttempt[]
-  completedNodeProgress UserNodeProgress?        @relation("CompletedNodeAttempt")
+  resourceAssessment ResourceAssessment       @relation(fields: [resourceAssessmentId], references: [id], onDelete: Cascade)
+  stageAttempts      AssessmentStageAttempt[]
 
   @@unique([userPathId, nodeProgressId, resourceAssessmentId])
   @@index([userId, status, updatedAt])
@@ -342,7 +329,6 @@ model AssessmentStageAttempt {
   difficulty          AssessmentDifficulty
   attemptNumber       Int
   questionSetJson     Json
-  responsesJson       Json                  @default("[]")
   totalQuestions      Int
   requiredCorrect     Int
   correctCount        Int?
@@ -364,14 +350,13 @@ model AssessmentIntegrityEvent {
   id                 String                       @id
   stageAttemptId     String
   type               AssessmentIntegrityEventType
-  countsAsViolation  Boolean
-  clientOccurredAt   DateTime
-  serverReceivedAt   DateTime                     @default(now())
-  metadata           Json?
+  countsAsViolation Boolean
+  clientOccurredAt  DateTime
+  metadata          Json?
 
   stageAttempt AssessmentStageAttempt @relation(fields: [stageAttemptId], references: [id], onDelete: Cascade)
 
-  @@index([stageAttemptId, serverReceivedAt])
+  @@index([stageAttemptId, clientOccurredAt])
 }
 
 //- ROLE PEER MODELS -//
@@ -469,7 +454,6 @@ model PushSubscription {
   p256dh         String
   auth           String
   expirationTime BigInt?
-  lastUsedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -489,7 +473,6 @@ model OutboxJob {
   maxAttempts Int          @default(5)
   lockedAt    DateTime?
   lockedBy    String?
-  processedAt DateTime?
   lastError   String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
@@ -575,10 +558,9 @@ model PathProject {
   id                              String       @id @default(uuid())
   pathId                          String
   projectId                       String
-  nodeId                          String?
-  order                           Int
-  stage                           ProjectStage
-  isProgressionRequirement        Boolean      @default(true)
+  nodeId                            String?
+  order                             Int
+  isProgressionRequirement          Boolean      @default(true)
   requireNodeAssessmentBeforeSubmit Boolean    @default(false)
   createdAt                       DateTime     @default(now())
   updatedAt                       DateTime     @updatedAt
@@ -603,14 +585,12 @@ model UserProjectProgress {
   status             UserProjectStatus @default(LOCKED)
   latestSubmissionId String?           @unique
   approvedAt         DateTime?
-  approvedById       String?
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
   userPath         UserPath            @relation(fields: [userPathId], references: [id], onDelete: Cascade)
   pathProject      PathProject         @relation(fields: [pathProjectId], references: [id], onDelete: Cascade)
   project          Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  approvedBy       User?               @relation("ProjectProgressApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   latestSubmission ProjectSubmission?  @relation("LatestProjectSubmission", fields: [latestSubmissionId], references: [id], onDelete: SetNull)
   submissions      ProjectSubmission[] @relation("ProgressSubmissions")
 

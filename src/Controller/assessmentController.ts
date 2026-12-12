@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
-import { findLearningNode, findLearningResource, normalizeLearningNodes, normalizeTechnologyNames } from "../services/learningNodeService";
+import { findLearningResource, normalizeTechnologyNames } from "../services/learningNodeService";
+import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { getPeerContext, PeerUnavailableError, recordProgressPeerEffects } from "../services/peerService";
 import {
   nextDifficultyFromPassed,
@@ -56,10 +57,10 @@ export const getAssessmentStatus = async (req: Request, res: Response) => {
   const resourceId = typeof req.params.resourceId === "string" ? req.params.resourceId : "";
   const userPath = await prisma.userPath.findFirst({
     where: { userId, isActive: true },
-    include: { path: true, nodes: true },
+    include: { path: { include: pathNodesInclude }, nodes: true },
   });
   if (!userPath) return sendError(res, 404, "Active learning path not found.", "ACTIVE_PATH_NOT_FOUND");
-  const node = findLearningNode(userPath.path.technologiesJson, nodeId);
+  const node = toLearningNodes(userPath.path.pathNodes).find((entry) => entry.id === nodeId) ?? null;
   const resource = node ? findLearningResource(node, resourceId) : null;
   if (!node) return sendError(res, 404, "Learning node not found.", "NODE_NOT_FOUND");
   if (!resource || resource.type !== "VIDEO") return sendError(res, 404, "Video resource not found.", "RESOURCE_NOT_FOUND");
@@ -116,10 +117,10 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
   if (assessment.status !== "PUBLISHED") return sendError(res, 409, "Assessment is not published.", "ASSESSMENT_NOT_PUBLISHED");
   const userPath = await prisma.userPath.findFirst({
     where: { userId, isActive: true },
-    include: { path: true, nodes: true },
+    include: { path: { include: pathNodesInclude }, nodes: true },
   });
   if (!userPath) return sendError(res, 403, "Assessment is outside the active learning path.", "WRONG_ACTIVE_PATH");
-  const node = findLearningNode(userPath.path.technologiesJson, assessment.nodeId);
+  const node = toLearningNodes(userPath.path.pathNodes).find((entry) => entry.id === assessment.nodeId) ?? null;
   const resource = node ? findLearningResource(node, assessment.resourceId) : null;
   if (!node || !resource) return sendError(res, 403, "Assessment is outside the active learning path.", "WRONG_ACTIVE_PATH");
   const assessmentTechnologies = normalizeTechnologyNames(assessment.nodeTechnologies);
@@ -153,8 +154,6 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
         data: {
           status: "IN_PROGRESS",
           bankRevision: assessment.bankRevision,
-          nodeTitleSnapshot: node.title,
-          technologiesSnapshot: node.technologies,
           startedAt: new Date(),
           completedAt: null,
         },
@@ -170,8 +169,6 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
         nodeProgressId: progress.id,
         resourceAssessmentId: assessment.id,
         bankRevision: assessment.bankRevision,
-        nodeTitleSnapshot: node.title,
-        technologiesSnapshot: node.technologies,
       },
       include: { stageAttempts: true },
     });
@@ -199,8 +196,6 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
         where: { id: attempt!.id },
         data: {
           bankRevision: assessment.bankRevision,
-          nodeTitleSnapshot: node.title,
-          technologiesSnapshot: node.technologies,
           startedAt: new Date(),
         },
         include: { stageAttempts: true },
@@ -242,7 +237,6 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
         difficulty,
         attemptNumber,
         questionSetJson: inputJson(questionSet),
-        responsesJson: inputJson([]),
         totalQuestions: rule.totalQuestions,
         requiredCorrect: rule.requiredCorrect,
       },
@@ -352,7 +346,6 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
     const updated = await tx.assessmentStageAttempt.updateMany({
       where: { id: stage.id, status: "IN_PROGRESS" },
       data: {
-        responsesJson: inputJson(responses),
         correctCount,
         status: passed ? "PASSED" : "FAILED",
         submittedAt: new Date(),
@@ -370,7 +363,6 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
       data: {
         status: "COMPLETED",
         completedAt: new Date(),
-        completedByAssessmentAttemptId: stage.assessmentAttempt.id,
       },
     });
     if (!completed.count) return { completedNow: false, peerResult: null, isPathCompleted: false };

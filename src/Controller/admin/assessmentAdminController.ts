@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "crypto";
 import { Request, Response } from "express";
 import { Prisma } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
-import { findLearningNode, findLearningResource, normalizeLearningNodes, normalizeTechnologyNames } from "../../services/learningNodeService";
+import { findLearningResource, normalizeTechnologyNames } from "../../services/learningNodeService";
+import { pathNodesInclude, toLearningNodes } from "../../services/pathNodeLibraryService";
 import {
   asQuestionBank,
   asTranscriptSections,
@@ -35,7 +36,7 @@ export const listPathAssessments = async (req: Request, res: Response) => {
   const pathId = typeof req.params.pathId === "string" ? req.params.pathId : "";
   const path = await prisma.path.findUnique({
     where: { id: pathId },
-    select: { id: true, title: true, technologiesJson: true },
+    select: { id: true, title: true, ...pathNodesInclude },
   });
   if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
   const generationJobs = await prisma.outboxJob.findMany({
@@ -50,7 +51,7 @@ export const listPathAssessments = async (req: Request, res: Response) => {
     const candidateId = payload && "assessmentId" in payload ? payload.assessmentId : null;
     if (typeof candidateId === "string" && !jobByAssessmentId.has(candidateId)) jobByAssessmentId.set(candidateId, job);
   }
-  const nodes = normalizeLearningNodes(path.technologiesJson);
+  const nodes = toLearningNodes(path.pathNodes);
   const resourceIds = nodes.flatMap((node) => node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => resource.id));
   const assessments = resourceIds.length
     ? await prisma.resourceAssessment.findMany({ where: { resourceId: { in: resourceIds } } })
@@ -104,9 +105,9 @@ export const putTranscript = async (req: Request, res: Response) => {
   }
 
   try {
-    const path = await prisma.path.findUnique({ where: { id: pathId }, select: { technologiesJson: true } });
+    const path = await prisma.path.findUnique({ where: { id: pathId }, select: pathNodesInclude });
     if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-    const node = findLearningNode(path.technologiesJson, nodeId);
+    const node = toLearningNodes(path.pathNodes).find((entry) => entry.id === nodeId) ?? null;
     if (!node) return sendError(res, 404, "Learning node not found.", "NODE_NOT_FOUND");
     const resource = findLearningResource(node, resourceId);
     if (!resource || resource.type !== "VIDEO") {
@@ -125,7 +126,6 @@ export const putTranscript = async (req: Request, res: Response) => {
           resourceUrlSnapshot: resource.url,
           nodeTechnologies: node.technologies,
           transcriptFormat: normalizedFormat,
-          transcriptText: content,
           transcriptHash,
           transcriptSectionsJson: inputJson(sections),
           questionBankJson: inputJson([]),
@@ -140,7 +140,6 @@ export const putTranscript = async (req: Request, res: Response) => {
           resourceUrlSnapshot: resource.url,
           nodeTechnologies: node.technologies,
           transcriptFormat: normalizedFormat,
-          transcriptText: content,
           transcriptHash,
           transcriptSectionsJson: inputJson(sections),
           questionBankJson: inputJson([]),

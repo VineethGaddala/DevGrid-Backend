@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import {
   calculateProgress,
   classifyRoleUsers,
+  getPeerContextByUserPathId,
+  PeerUnavailableError,
   rankLeaderboardRows,
   recordProgressPeerEffects,
 } from "./peerService";
@@ -171,4 +173,43 @@ it("classifyRoleUsers keeps learners out of Alumni until required path projects 
   expect(result.learners.map((user) => user.id)).toEqual(["waiting-on-project"]);
   expect(result.alumni.map((user) => user.id)).toEqual(["project-approved"]);
   expect(result.alumni[0]?.alumniSince?.toISOString()).toBe("2026-08-20T00:00:00.000Z");
+});
+
+it("getPeerContextByUserPathId resolves context by userPathId regardless of active path", async () => {
+  let receivedWhere: unknown;
+  const db = {
+    userPath: {
+      findUnique: async (args: { where: unknown }) => {
+        receivedWhere = args.where;
+        return {
+          userId: "student-1",
+          pathId: "mern-path",
+          user: { role: "STUDENT", isActive: true },
+          path: {
+            title: "MERN Full Stack",
+            role: { id: "mern-role", title: "MERN Developer" },
+          },
+        };
+      },
+    },
+  };
+
+  const context = await getPeerContextByUserPathId(db as never, "user-path-mern");
+  expect(receivedWhere).toEqual({ id: "user-path-mern" });
+  expect(context.role.id).toBe("mern-role");
+  expect(context.activePath.path.title).toBe("MERN Full Stack");
+
+  const nonStudentDb = {
+    userPath: {
+      findUnique: async () => ({
+        userId: "admin-1",
+        pathId: "mern-path",
+        user: { role: "ADMIN", isActive: true },
+        path: { title: "MERN Full Stack", role: { id: "mern-role", title: "MERN Developer" } },
+      }),
+    },
+  };
+  await expect(getPeerContextByUserPathId(nonStudentDb as never, "user-path-mern")).rejects.toThrow(
+    PeerUnavailableError,
+  );
 });

@@ -6,6 +6,18 @@ import { getPathNodes, pathNodesInclude, SharedNodeError, syncSharedPathNodes, t
 const sendError = (res: Response, status: number, message: string, code: string, details: unknown = {}) =>
   res.status(status).json({ message, code, details });
 
+class PathConflictError extends Error {
+  code: string;
+  details: Record<string, unknown>;
+
+  constructor(message: string, code: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "PathConflictError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
 const serializePath = <T extends { pathNodes: Parameters<typeof toLearningNodes>[0] }>(path: T) => {
   const { pathNodes, ...details } = path;
   return { ...details, technologiesJson: toLearningNodes(pathNodes) };
@@ -66,7 +78,7 @@ export const createPath = async (req: Request, res: Response) => {
       const created = await tx.path.create({ data: {
         title: String(title).trim(), description: String(description).trim(), complexity: String(complexity).trim(), salary: String(salary).trim(),
         employers: Array.isArray(employers) ? employers.map(String) : [], roleId: String(roleId),
-        ...(fresherDemand === undefined ? {} : { fresherDemand: Number(fresherDemand) }), technologiesJson: [],
+        ...(fresherDemand === undefined ? {} : { fresherDemand: Number(fresherDemand) }),
       } });
       await syncSharedPathNodes(tx, created.id, created.roleId, nodes);
       return created;
@@ -87,13 +99,36 @@ export const updatePath = async (req: Request, res: Response) => {
   try {
     const existing = await prisma.path.findUnique({ where: { id }, include: pathNodesInclude });
     if (!existing) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-    const nodes = req.body.technologiesJson === undefined ? toLearningNodes(existing.pathNodes) : normalizeLearningNodes(req.body.technologiesJson);
+    const existingNodes = toLearningNodes(existing.pathNodes);
+    const nodes = req.body.technologiesJson === undefined
+      ? existingNodes
+      : normalizeLearningNodes(req.body.technologiesJson, existingNodes);
     const removedNodeIds = existing.pathNodes.filter((link) => !nodes.some((node) => node.id === link.nodeId)).map((link) => link.nodeId);
-    if (removedNodeIds.length) {
-      const progressCount = await prisma.userNodeProgress.count({ where: { userPath: { pathId: id }, nodeId: { in: removedNodeIds } } });
-      if (progressCount) return sendError(res, 409, "Nodes with learner progress cannot be removed. Keep the stable node and revise its content.", "NODE_HAS_PROGRESS", { nodeIds: removedNodeIds });
-    }
     await prisma.$transaction(async (tx) => {
+      if (removedNodeIds.length) {
+        const progressCount = await tx.userNodeProgress.count({ where: { userPath: { pathId: id }, nodeId: { in: removedNodeIds } } });
+        if (progressCount) {
+          throw new PathConflictError(
+            "Nodes with learner progress cannot be removed. Keep the stable node and revise its content.",
+            "NODE_HAS_PROGRESS",
+            { nodeIds: removedNodeIds },
+          );
+        }
+        const linkedProjects = await tx.pathProject.findMany({
+          where: { pathId: id, nodeId: { in: removedNodeIds } },
+          select: { nodeId: true, projectId: true },
+        });
+        if (linkedProjects.length) {
+          throw new PathConflictError(
+            "Nodes linked to path projects cannot be removed. Reassign or unlink those projects first.",
+            "NODE_HAS_LINKED_PROJECTS",
+            {
+              nodeIds: [...new Set(linkedProjects.map((item) => item.nodeId).filter((nodeId): nodeId is string => Boolean(nodeId)))],
+              projectIds: [...new Set(linkedProjects.map((item) => item.projectId))],
+            },
+          );
+        }
+      }
       await tx.path.update({ where: { id }, data: {
         ...(req.body.title === undefined ? {} : { title: String(req.body.title).trim() }),
         ...(req.body.description === undefined ? {} : { description: String(req.body.description).trim() }),
@@ -107,6 +142,7 @@ export const updatePath = async (req: Request, res: Response) => {
     const updated = await prisma.path.findUnique({ where: { id }, include: { role: true, ...pathNodesInclude } });
     return res.json(updated && serializePath(updated));
   } catch (error: unknown) {
+    if (error instanceof PathConflictError) return sendError(res, 409, error.message, error.code, error.details);
     if (error instanceof LearningNodeValidationError || error instanceof SharedNodeError) return sendError(res, 422, error.message, "INVALID_LEARNING_NODES");
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") return sendError(res, 409, "A path with this title already exists for the role.", "PATH_TITLE_CONFLICT");
     console.error(`Error updating path ${id}:`, error);

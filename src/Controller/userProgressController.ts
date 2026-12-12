@@ -1,8 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
-import { normalizeLearningNodes } from "../services/learningNodeService";
-import { syncNodeProgress } from "../services/nodeProgressService";
-import { syncProjectProgress } from "../services/projectProgressionService";
+import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
+import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import { UserState } from "../generated/prisma/client";
 import { randomBytes } from "crypto";
 import { generateAccessToken } from "../utils/tokenUtils";
@@ -15,25 +14,26 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
     res.set({ "Cache-Control": "private, no-store, max-age=0", Pragma: "no-cache" });
     const userPath = await prisma.userPath.findFirst({
       where: { userId, isActive: true },
-      select: { id: true, path: true },
+      select: { id: true, path: { include: pathNodesInclude } },
     });
     if (!userPath) {
       return res.status(404).json({ message: "No active learning path found.", code: "ACTIVE_PATH_NOT_FOUND", details: {} });
     }
 
-    const nodes = normalizeLearningNodes(userPath.path.technologiesJson);
-    const { progress, projects } = await prisma.$transaction(async (tx) => {
-      const nodeProgress = await syncNodeProgress(tx, userPath.id, nodes);
-      const syncedProjects = await syncProjectProgress(tx, userPath.id, userPath.path.id);
-      return { progress: nodeProgress, projects: syncedProjects.items };
-    });
+    const { pathNodes, ...pathDetails } = userPath.path;
+    const nodes = toLearningNodes(pathNodes);
+    const { nodeProgress: progress, items: projects } = await loadOrSyncUserPathProgress(
+      userPath.id,
+      pathDetails.id,
+      nodes,
+    );
     const responseNodes = nodes.map((node) => ({
       ...node,
       status: progress.find((entry) => entry.nodeId === node.id)?.status ?? "LOCKED",
     }));
 
     return res.status(200).json({
-      ...userPath.path,
+      ...pathDetails,
       technologiesJson: responseNodes,
       projects: projects.map((entry) => ({
         pathProjectId: entry.pathProject.id,
@@ -41,7 +41,7 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
         slug: entry.pathProject.project.slug,
         title: entry.pathProject.project.title,
         description: entry.pathProject.project.description,
-        stage: entry.pathProject.stage,
+        stage: entry.pathProject.project.stage,
         mode: entry.pathProject.project.mode,
         nodeId: entry.pathProject.nodeId,
         nodeTitle: entry.pathProject.node?.title ?? null,

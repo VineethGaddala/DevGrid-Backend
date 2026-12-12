@@ -2,9 +2,10 @@ import { Request, Response } from "express";
 import { Prisma, ProjectStage, ProjectStatus, ProjectSubmissionStatus } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { createNotificationWithOutbox } from "../../services/notificationService";
-import { getPeerContext, PeerUnavailableError, recordProgressPeerEffects } from "../../services/peerService";
+import { getPeerContextByUserPathId, PeerUnavailableError, recordProgressPeerEffects } from "../../services/peerService";
 import { advanceProgressionAfterProjectApproval } from "../../services/projectProgressionService";
 import {
+  isValidUuid,
   normalizePathProjectsInput,
   normalizeProjectInput,
   normalizeSupportedStage,
@@ -24,6 +25,20 @@ const sendError = (
 ) => res.status(status).json({ message, code, details });
 
 const REVIEW_DECISIONS = new Set<ProjectSubmissionStatus>(["UNDER_REVIEW", "CHANGES_REQUESTED", "APPROVED"]);
+
+class ReviewStateError extends Error {
+  status: number;
+  code: string;
+  details: Record<string, unknown>;
+
+  constructor(status: number, message: string, code: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "ReviewStateError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
 
 const serializeAdminProject = (project: {
   id: string;
@@ -53,7 +68,6 @@ const serializeAdminProject = (project: {
     pathId: string;
     nodeId: string | null;
     order: number;
-    stage: ProjectStage;
     isProgressionRequirement: boolean;
     path: { id: string; title: string };
     node: { id: string; title: string } | null;
@@ -81,38 +95,72 @@ const serializeAdminProject = (project: {
   createdAt: project.createdAt,
   updatedAt: project.updatedAt,
   ...(project._count ? { counts: project._count } : {}),
-  ...(project.pathLinks ? { pathLinks: project.pathLinks } : {}),
+  ...(project.pathLinks
+    ? {
+        pathLinks: project.pathLinks.map((link) => ({
+          ...link,
+          stage: project.stage,
+        })),
+      }
+    : {}),
+});
+
+const pagination = (req: Request) => {
+  const requestedPage = Number(req.query.page ?? 1);
+  const requestedLimit = Number(req.query.limit ?? 50);
+  return {
+    page: Number.isFinite(requestedPage) ? Math.max(1, Math.trunc(requestedPage)) : 1,
+    limit: Number.isFinite(requestedLimit) ? Math.min(100, Math.max(1, Math.trunc(requestedLimit))) : 50,
+  };
+};
+
+const paginateMeta = (total: number, page: number, limit: number) => ({
+  page,
+  limit,
+  total,
+  totalPages: Math.ceil(total / limit),
 });
 
 export const listProjects = async (req: Request, res: Response) => {
   try {
     const rawStage = typeof req.query.stage === "string" ? req.query.stage.trim() : "";
     const rawStatus = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const { page, limit } = pagination(req);
 
     const stage = rawStage ? normalizeSupportedStage(rawStage) : undefined;
     if (rawStatus && !PROJECT_STATUSES.has(rawStatus as ProjectStatus)) {
       return sendError(res, 422, "Invalid project status filter.", "INVALID_PROJECT_STATUS");
     }
 
-    const projects = await prisma.project.findMany({
-      where: {
-        ...(stage ? { stage } : {}),
-        ...(rawStatus ? { status: rawStatus as ProjectStatus } : {}),
-      },
-      orderBy: [{ stage: "asc" }, { createdAt: "asc" }],
-      include: {
-        _count: { select: { pathLinks: true, submissions: true } },
-        pathLinks: {
-          orderBy: { order: "asc" },
-          include: {
-            path: { select: { id: true, title: true } },
-            node: { select: { id: true, title: true } },
+    const where = {
+      ...(stage ? { stage } : {}),
+      ...(rawStatus ? { status: rawStatus as ProjectStatus } : {}),
+    };
+
+    const [total, projects] = await Promise.all([
+      prisma.project.count({ where }),
+      prisma.project.findMany({
+        where,
+        orderBy: [{ stage: "asc" }, { createdAt: "asc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          _count: { select: { pathLinks: true, submissions: true } },
+          pathLinks: {
+            orderBy: { order: "asc" },
+            include: {
+              path: { select: { id: true, title: true } },
+              node: { select: { id: true, title: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
 
-    return res.json(projects.map(serializeAdminProject));
+    return res.json({
+      items: projects.map(serializeAdminProject),
+      pagination: paginateMeta(total, page, limit),
+    });
   } catch (error: unknown) {
     if (error instanceof ProjectValidationError) {
       return sendError(res, 422, error.message, error.code, error.details);
@@ -123,8 +171,8 @@ export const listProjects = async (req: Request, res: Response) => {
 };
 
 export const getProjectById = async (req: Request, res: Response) => {
-  const id = typeof req.params.id === "string" ? req.params.id : "";
-  if (!id) return sendError(res, 400, "Project ID is required.", "INVALID_PROJECT_ID");
+  const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
+  if (!isValidUuid(id)) return sendError(res, 400, "Valid Project ID is required.", "INVALID_PROJECT_ID");
 
   try {
     const project = await prisma.project.findUnique({
@@ -191,14 +239,26 @@ export const createProject = async (req: Request, res: Response) => {
 };
 
 export const updateProject = async (req: Request, res: Response) => {
-  const id = typeof req.params.id === "string" ? req.params.id : "";
-  if (!id) return sendError(res, 400, "Project ID is required.", "INVALID_PROJECT_ID");
+  const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
+  if (!isValidUuid(id)) return sendError(res, 400, "Valid Project ID is required.", "INVALID_PROJECT_ID");
 
   try {
     const existing = await prisma.project.findUnique({ where: { id } });
     if (!existing) return sendError(res, 404, "Project not found.", "PROJECT_NOT_FOUND");
 
     const input = normalizeProjectInput(req.body);
+    if (existing.stage !== input.stage) {
+      const linkCount = await prisma.pathProject.count({ where: { projectId: id } });
+      if (linkCount > 0) {
+        return sendError(
+          res,
+          409,
+          "Cannot change stage while this project is attached to one or more learning paths.",
+          "PROJECT_STAGE_IN_USE",
+          { linkCount },
+        );
+      }
+    }
     const updated = await prisma.project.update({
       where: { id },
       data: {
@@ -236,8 +296,8 @@ export const updateProject = async (req: Request, res: Response) => {
 };
 
 export const deleteProject = async (req: Request, res: Response) => {
-  const id = typeof req.params.id === "string" ? req.params.id : "";
-  if (!id) return sendError(res, 400, "Project ID is required.", "INVALID_PROJECT_ID");
+  const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
+  if (!isValidUuid(id)) return sendError(res, 400, "Valid Project ID is required.", "INVALID_PROJECT_ID");
 
   try {
     const [linkCount, submissionCount] = await Promise.all([
@@ -265,8 +325,8 @@ export const deleteProject = async (req: Request, res: Response) => {
 };
 
 export const getPathProjects = async (req: Request, res: Response) => {
-  const pathId = typeof req.params.pathId === "string" ? req.params.pathId : "";
-  if (!pathId) return sendError(res, 400, "Path ID is required.", "INVALID_PATH_ID");
+  const pathId = typeof req.params.pathId === "string" ? req.params.pathId.trim() : "";
+  if (!isValidUuid(pathId)) return sendError(res, 400, "Valid Path ID is required.", "INVALID_PATH_ID");
 
   try {
     const path = await prisma.path.findUnique({
@@ -313,7 +373,7 @@ export const getPathProjects = async (req: Request, res: Response) => {
         projectId: item.projectId,
         nodeId: item.nodeId,
         order: item.order,
-        stage: item.stage,
+        stage: item.project.stage,
         isProgressionRequirement: item.isProgressionRequirement,
         requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
         submissionCount: item._count.submissions,
@@ -329,8 +389,8 @@ export const getPathProjects = async (req: Request, res: Response) => {
 };
 
 export const syncPathProjects = async (req: Request, res: Response) => {
-  const pathId = typeof req.params.pathId === "string" ? req.params.pathId : "";
-  if (!pathId) return sendError(res, 400, "Path ID is required.", "INVALID_PATH_ID");
+  const pathId = typeof req.params.pathId === "string" ? req.params.pathId.trim() : "";
+  if (!isValidUuid(pathId)) return sendError(res, 400, "Valid Path ID is required.", "INVALID_PATH_ID");
 
   try {
     const path = await prisma.path.findUnique({
@@ -361,13 +421,28 @@ export const syncPathProjects = async (req: Request, res: Response) => {
     if (desired.length) {
       const projects = await prisma.project.findMany({
         where: { id: { in: desired.map((item) => item.projectId) } },
-        select: { id: true, status: true },
+        select: { id: true, status: true, stage: true },
       });
       if (projects.length !== desired.length) {
         return sendError(res, 404, "One or more selected projects do not exist.", "PROJECT_NOT_FOUND");
       }
       if (projects.some((project) => project.status === "ARCHIVED")) {
         return sendError(res, 422, "Archived projects cannot be assigned to a learning path.", "ARCHIVED_PROJECT_ASSIGNMENT");
+      }
+      const projectById = new Map(projects.map((project) => [project.id, project]));
+      let seenFs1 = false;
+      for (const item of desired) {
+        const projectStage = projectById.get(item.projectId)?.stage;
+        if (projectStage === "FS_1") {
+          seenFs1 = true;
+        } else if (seenFs1) {
+          return sendError(
+            res,
+            422,
+            "FS_0 projects must be ordered before FS_1 projects.",
+            "INVALID_STAGE_ORDER",
+          );
+        }
       }
     }
 
@@ -387,6 +462,20 @@ export const syncPathProjects = async (req: Request, res: Response) => {
 
     const existingByProjectId = new Map(path.pathProjects.map((item) => [item.projectId, item]));
     await prisma.$transaction(async (tx) => {
+      const currentPathNodes = await tx.pathNode.findMany({
+        where: { pathId },
+        select: { nodeId: true },
+      });
+      const currentValidNodeIds = new Set(currentPathNodes.map((link) => link.nodeId));
+      for (const item of desired) {
+        if (item.nodeId && !currentValidNodeIds.has(item.nodeId)) {
+          throw new ProjectValidationError(
+            "Selected learning node does not belong to this learning path.",
+            "INVALID_PATH_NODE",
+            { nodeId: item.nodeId },
+          );
+        }
+      }
       const toRemove = path.pathProjects.filter((existing) => !desiredProjectIds.has(existing.projectId));
       if (toRemove.length) {
         await tx.pathProject.deleteMany({
@@ -415,7 +504,6 @@ export const syncPathProjects = async (req: Request, res: Response) => {
             data: {
               nodeId: item.nodeId,
               order: item.order,
-              stage: item.stage,
               isProgressionRequirement: item.isProgressionRequirement,
               requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
             },
@@ -427,7 +515,6 @@ export const syncPathProjects = async (req: Request, res: Response) => {
               projectId: item.projectId,
               nodeId: item.nodeId,
               order: item.order,
-              stage: item.stage,
               isProgressionRequirement: item.isProgressionRequirement,
               requireNodeAssessmentBeforeSubmit: item.requireNodeAssessmentBeforeSubmit,
             },
@@ -451,6 +538,14 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
     const status = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
     const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : "";
     const pathId = typeof req.query.pathId === "string" ? req.query.pathId.trim() : "";
+    const { page, limit } = pagination(req);
+
+    if (projectId && !isValidUuid(projectId)) {
+      return sendError(res, 400, "Valid Project ID filter is required.", "INVALID_PROJECT_ID");
+    }
+    if (pathId && !isValidUuid(pathId)) {
+      return sendError(res, 400, "Valid Path ID filter is required.", "INVALID_PATH_ID");
+    }
 
     const allowedStatuses = new Set<ProjectSubmissionStatus>([
       "SUBMITTED",
@@ -463,38 +558,44 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
       return sendError(res, 422, "Invalid submission status filter.", "INVALID_SUBMISSION_STATUS");
     }
 
-    const submissions = await prisma.projectSubmission.findMany({
-      where: {
-        ...(status ? { status: status as ProjectSubmissionStatus } : {}),
-        ...(projectId ? { projectId } : {}),
-        ...(pathId ? { pathProject: { pathId } } : {}),
-      },
-      orderBy: [{ submittedAt: "desc" }],
-      take: 200,
-      include: {
-        user: {
-          select: {
-            id: true,
-            email: true,
-            studentProfile: { select: { firstName: true, lastName: true, username: true } },
-          },
-        },
-        project: { select: { id: true, title: true, stage: true, isAiReviewPilot: true } },
-        pathProject: {
-          select: {
-            id: true,
-            order: true,
-            isProgressionRequirement: true,
-            path: { select: { id: true, title: true } },
-            node: { select: { id: true, title: true } },
-          },
-        },
-        progress: { select: { latestSubmissionId: true } },
-      },
-    });
+    const where = {
+      ...(status ? { status: status as ProjectSubmissionStatus } : {}),
+      ...(projectId ? { projectId } : {}),
+      ...(pathId ? { pathProject: { pathId } } : {}),
+    };
 
-    return res.json(
-      submissions.map((item) => ({
+    const [total, submissions] = await Promise.all([
+      prisma.projectSubmission.count({ where }),
+      prisma.projectSubmission.findMany({
+        where,
+        orderBy: [{ submittedAt: "desc" }, { id: "desc" }],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          user: {
+            select: {
+              id: true,
+              email: true,
+              studentProfile: { select: { firstName: true, lastName: true, username: true } },
+            },
+          },
+          project: { select: { id: true, title: true, stage: true, isAiReviewPilot: true } },
+          pathProject: {
+            select: {
+              id: true,
+              order: true,
+              isProgressionRequirement: true,
+              path: { select: { id: true, title: true } },
+              node: { select: { id: true, title: true } },
+            },
+          },
+          progress: { select: { latestSubmissionId: true } },
+        },
+      }),
+    ]);
+
+    return res.json({
+      items: submissions.map((item) => ({
         id: item.id,
         version: item.version,
         isLatest: item.progress.latestSubmissionId === item.id,
@@ -521,7 +622,8 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
         project: item.project,
         pathProject: item.pathProject,
       })),
-    );
+      pagination: paginateMeta(total, page, limit),
+    });
   } catch (error) {
     console.error("Failed to list project submissions:", error);
     return sendError(res, 500, "Could not load project submissions.", "SUBMISSIONS_FETCH_FAILED");
@@ -531,8 +633,8 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
 export const reviewProjectSubmission = async (req: Request, res: Response) => {
   const adminId = req.user?.sub;
   if (!adminId) return sendError(res, 401, "Authentication required.", "UNAUTHENTICATED");
-  const submissionId = typeof req.params.submissionId === "string" ? req.params.submissionId : "";
-  if (!submissionId) return sendError(res, 400, "Submission ID is required.", "INVALID_SUBMISSION_ID");
+  const submissionId = typeof req.params.submissionId === "string" ? req.params.submissionId.trim() : "";
+  if (!isValidUuid(submissionId)) return sendError(res, 400, "Valid Submission ID is required.", "INVALID_SUBMISSION_ID");
 
   const decision = typeof req.body?.status === "string" ? req.body.status.trim().toUpperCase() as ProjectSubmissionStatus : null;
   if (!decision || !REVIEW_DECISIONS.has(decision)) {
@@ -557,54 +659,80 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
   }
 
   try {
-    const submission = await prisma.projectSubmission.findUnique({
-      where: { id: submissionId },
-      include: {
-        progress: true,
-        project: { select: { id: true, title: true } },
-        pathProject: { select: { id: true, nodeId: true, isProgressionRequirement: true } },
-        userPath: { include: { path: { select: { id: true, roleId: true } }, nodes: true } },
-      },
-    });
-    if (!submission) return sendError(res, 404, "Submission not found.", "SUBMISSION_NOT_FOUND");
-    if (submission.progress.latestSubmissionId !== submission.id) {
-      return sendError(res, 409, "Only the latest submission version can be reviewed.", "STALE_SUBMISSION");
-    }
-    if (submission.status === "APPROVED") {
-      return sendError(res, 409, "An approved submission cannot be modified.", "SUBMISSION_ALREADY_APPROVED");
-    }
-
-    let peerContext: Awaited<ReturnType<typeof getPeerContext>> | null = null;
-    if (decision === "APPROVED") {
-      try {
-        peerContext = await getPeerContext(prisma, submission.userId);
-      } catch (error) {
-        if (!(error instanceof PeerUnavailableError)) console.error("Could not resolve peer context:", error);
-      }
-    }
-
-    const completedBefore = submission.userPath.nodes.filter((node) => node.status === "COMPLETED").length;
-    const totalNodes = submission.userPath.nodes.length;
-
     const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT upp."id"
+        FROM "UserProjectProgress" upp
+        INNER JOIN "ProjectSubmission" ps ON ps."progressId" = upp."id"
+        WHERE ps."id" = ${submissionId}
+        FOR UPDATE OF upp
+      `;
+
+      const submission = await tx.projectSubmission.findUnique({
+        where: { id: submissionId },
+        include: {
+          progress: true,
+          project: { select: { id: true, title: true } },
+          pathProject: { select: { id: true, nodeId: true, isProgressionRequirement: true } },
+          userPath: { include: { path: { select: { id: true, roleId: true } }, nodes: true } },
+        },
+      });
+      if (!submission) {
+        throw new ReviewStateError(404, "Submission not found.", "SUBMISSION_NOT_FOUND");
+      }
+      if (submission.progress.latestSubmissionId !== submission.id) {
+        throw new ReviewStateError(409, "Only the latest submission version can be reviewed.", "STALE_SUBMISSION");
+      }
+      if (submission.status === "APPROVED" || submission.progress.status === "APPROVED") {
+        throw new ReviewStateError(409, "An approved submission cannot be modified.", "SUBMISSION_ALREADY_APPROVED");
+      }
+
       const now = new Date();
-      const updatedSubmission = await tx.projectSubmission.update({
-        where: { id: submission.id },
+      const nextDecisionNote =
+        decision === "UNDER_REVIEW" && !decisionNote
+          ? submission.decisionNote
+          : decisionNote || null;
+      const updatedSubmissions = await tx.projectSubmission.updateMany({
+        where: {
+          id: submission.id,
+          status: { not: "APPROVED" },
+        },
         data: {
           status: decision,
-          decisionNote: decisionNote || null,
+          decisionNote: nextDecisionNote,
           reviewedById: adminId,
           reviewedAt: now,
         },
       });
+      if (updatedSubmissions.count === 0) {
+        throw new ReviewStateError(409, "An approved submission cannot be modified.", "SUBMISSION_ALREADY_APPROVED");
+      }
 
-      await tx.userProjectProgress.update({
-        where: { id: submission.progressId },
+      const updatedProgress = await tx.userProjectProgress.updateMany({
+        where: {
+          id: submission.progressId,
+          latestSubmissionId: submission.id,
+          status: { not: "APPROVED" },
+        },
         data: {
           status: decision,
-          ...(decision === "APPROVED" ? { approvedAt: now, approvedById: adminId } : {}),
+          ...(decision === "APPROVED" ? { approvedAt: now } : {}),
         },
       });
+      if (updatedProgress.count === 0) {
+        throw new ReviewStateError(
+          409,
+          "Only the latest non-approved submission version can be reviewed.",
+          "STALE_SUBMISSION",
+        );
+      }
+
+      const updatedSubmission = await tx.projectSubmission.findUniqueOrThrow({
+        where: { id: submission.id },
+      });
+
+      const completedBefore = submission.userPath.nodes.filter((node) => node.status === "COMPLETED").length;
+      const totalNodes = submission.userPath.nodes.length;
 
       let progression: Awaited<ReturnType<typeof advanceProgressionAfterProjectApproval>> | null = null;
       let peerResult: Awaited<ReturnType<typeof recordProgressPeerEffects>> | null = null;
@@ -618,15 +746,24 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
           submission.pathProject,
         );
 
-        if (progression.completedNode && peerContext) {
-          peerResult = await recordProgressPeerEffects(
-            tx,
-            peerContext,
-            progression.completedNode.id,
-            progression.completedNode.nodeTitle,
-            completedBefore,
-            totalNodes,
-          );
+        if (progression.completedNode) {
+          let peerContext: Awaited<ReturnType<typeof getPeerContextByUserPathId>> | null = null;
+          try {
+            peerContext = await getPeerContextByUserPathId(tx, submission.userPathId);
+          } catch (error) {
+            if (!(error instanceof PeerUnavailableError)) console.error("Could not resolve peer context:", error);
+          }
+
+          if (peerContext && peerContext.role.id === submission.userPath.path.roleId) {
+            peerResult = await recordProgressPeerEffects(
+              tx,
+              peerContext,
+              progression.completedNode.id,
+              progression.completedNode.nodeTitle,
+              completedBefore,
+              totalNodes,
+            );
+          }
         }
 
         const notification = await createNotificationWithOutbox(tx, {
@@ -658,19 +795,27 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
         studentNotificationId = notification.id;
       }
 
-      return { updatedSubmission, progression, peerResult, studentNotificationId };
+      return {
+        updatedSubmission,
+        progression,
+        peerResult,
+        studentNotificationId,
+        userId: submission.userId,
+        pathId: submission.userPath.path.id,
+        roleId: submission.userPath.path.roleId,
+      };
     });
 
     if (outcome.studentNotificationId) {
-      broadcastToUser(submission.userId, "notification.created", {
+      broadcastToUser(outcome.userId, "notification.created", {
         notificationId: outcome.studentNotificationId,
       });
     }
 
-    const roleId = submission.userPath.path.roleId;
+    const roleId = outcome.roleId;
     if (outcome.peerResult) {
       broadcastToRole(roleId, "feed.created", { activityId: outcome.peerResult.activity.id });
-      broadcastToRole(roleId, "leaderboard.updated", { userId: submission.userId });
+      broadcastToRole(roleId, "leaderboard.updated", { userId: outcome.userId });
       for (const peerNotification of outcome.peerResult.peerNotifications) {
         broadcastToUser(peerNotification.userId, "notification.created", {
           notificationId: peerNotification.notificationId,
@@ -679,8 +824,8 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
     }
     if (outcome.progression?.isPathCompleted) {
       broadcastToRole(roleId, "alumni.updated", {
-        userId: submission.userId,
-        pathId: submission.userPath.path.id,
+        userId: outcome.userId,
+        pathId: outcome.pathId,
         completedAt: new Date().toISOString(),
       });
     }
@@ -690,6 +835,9 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
       progression: outcome.progression,
     });
   } catch (error) {
+    if (error instanceof ReviewStateError) {
+      return sendError(res, error.status, error.message, error.code, error.details);
+    }
     console.error("Failed to review submission:", error);
     return sendError(res, 500, "Could not update submission review.", "SUBMISSION_REVIEW_FAILED");
   }

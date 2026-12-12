@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  isValidUuid,
   normalizePathProjectsInput,
   normalizeProjectInput,
   normalizeSupportedStage,
+  PROJECT_INPUT_LIMITS,
   ProjectValidationError,
   validateOptionalLiveUrl,
 } from "./projectValidationService";
@@ -64,5 +66,55 @@ describe("projectValidationService", () => {
         { projectId: id1, nodeId: null, order: 2, stage: "FS_0" },
       ]),
     ).toThrow(ProjectValidationError);
+
+    expect(() =>
+      normalizePathProjectsInput([
+        { projectId: id1, nodeId: null, order: 1, stage: "FS_1" },
+        { projectId: id2, nodeId: null, order: 2, stage: "FS_0" },
+      ]),
+    ).toThrow(ProjectValidationError);
+  });
+
+  it("validates UUIDs, input length/list bounds, and public https referenceResources", () => {
+    expect(isValidUuid("11111111-1111-4111-8111-111111111111")).toBe(true);
+    expect(isValidUuid("not-a-uuid")).toBe(false);
+    expect(isValidUuid("")).toBe(false);
+
+    expect(() =>
+      normalizeProjectInput({
+        ...baseProject,
+        title: "a".repeat(PROJECT_INPUT_LIMITS.titleMax + 1),
+      }),
+    ).toThrow(ProjectValidationError);
+
+    expect(() =>
+      normalizeProjectInput({
+        ...baseProject,
+        learningObjectives: Array.from(
+          { length: PROJECT_INPUT_LIMITS.listMaxItems + 1 },
+          (_, i) => `Objective ${i + 1}`,
+        ),
+      }),
+    ).toThrow(ProjectValidationError);
+
+    expect(() =>
+      normalizeProjectInput({
+        ...baseProject,
+        referenceResources: [{ title: "Local", url: "http://127.0.0.1:8080/docs", type: "DOCUMENTATION" }],
+      }),
+    ).toThrow(ProjectValidationError);
+
+    expect(() =>
+      normalizeProjectInput({
+        ...baseProject,
+        referenceResources: [{ title: "Localhost", url: "https://localhost/docs", type: "DOCUMENTATION" }],
+      }),
+    ).toThrow(ProjectValidationError);
+
+    const valid = normalizeProjectInput({
+      ...baseProject,
+      referenceResources: [{ title: "React Docs", url: "https://react.dev/learn", type: "DOCUMENTATION" }],
+    });
+    expect(valid.referenceResources[0]?.url).toBe("https://react.dev/learn");
   });
 });

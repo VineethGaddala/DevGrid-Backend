@@ -316,6 +316,84 @@ const defaultProjects = [
   },
 ];
 
+export interface SeedPathSummary {
+  id: string;
+  title: string;
+  role: { title: string };
+  pathNodes: Array<{
+    node: {
+      id: string;
+      title: string;
+      technologies: string[];
+    };
+  }>;
+}
+
+export const classifySeedPathStack = (path: SeedPathSummary) => {
+  const pathText = `${path.role.title} ${path.title}`;
+  const isFullStackOrMern = /full[- ]?stack|mern/i.test(pathText);
+  const reactNode = path.pathNodes.find((link) =>
+    /\breact\b/i.test(`${link.node.title} ${link.node.technologies.join(" ")}`),
+  )?.node;
+  const hasNodeExpress = path.pathNodes.some((link) =>
+    /\b(node\.?js|express)\b/i.test(`${link.node.title} ${link.node.technologies.join(" ")}`),
+  );
+  const isNonMernStack = /\b(java|python|spring|django|flask|golang|ruby|rails|dotnet|\.net)\b/i.test(pathText);
+  const isMernPath = /\bmern\b/i.test(pathText) || (Boolean(reactNode) && hasNodeExpress && !isNonMernStack);
+  const lastNode = path.pathNodes[path.pathNodes.length - 1]?.node;
+
+  return { isFullStackOrMern, isMernPath, reactNode, lastNode };
+};
+
+export const buildDefaultPathProjectLinks = (path: SeedPathSummary) => {
+  const { isFullStackOrMern, isMernPath, reactNode, lastNode } = classifySeedPathStack(path);
+  if (!isFullStackOrMern) return [];
+
+  const rawLinks: Array<{
+    slug: string;
+    nodeId: string | null;
+    stage: "FS_0" | "FS_1";
+    isProgressionRequirement: boolean;
+  }> = [];
+
+  if (reactNode) {
+    rawLinks.push({
+      slug: "pilot-react-portfolio",
+      nodeId: reactNode.id,
+      stage: "FS_0",
+      isProgressionRequirement: true,
+    });
+  }
+
+  rawLinks.push({
+    slug: "fs0-general-ecommerce",
+    nodeId: null,
+    stage: "FS_0",
+    isProgressionRequirement: true,
+  });
+
+  if (isMernPath) {
+    rawLinks.push({
+      slug: "pilot-mern-task-manager",
+      nodeId: lastNode && lastNode.id !== reactNode?.id ? lastNode.id : null,
+      stage: "FS_0",
+      isProgressionRequirement: false,
+    });
+  }
+
+  rawLinks.push({
+    slug: "fs1-individual-real-product",
+    nodeId: null,
+    stage: "FS_1",
+    isProgressionRequirement: true,
+  });
+
+  return rawLinks.map((link, index) => ({
+    ...link,
+    order: index + 1,
+  }));
+};
+
 async function main() {
   const admin = await prisma.user.findFirst({
     where: { role: "ADMIN" },
@@ -369,7 +447,7 @@ async function main() {
     console.log(`Created configurable project "${created.title}" (${item.slug}).`);
   }
 
-  // Inspect existing Full-Stack / MERN paths without overwriting any existing path project links.
+  // Inspect existing Full-Stack / MERN paths without overwriting valid admin customizations.
   const paths = await prisma.path.findMany({
     include: {
       role: { select: { title: true } },
@@ -377,61 +455,70 @@ async function main() {
         orderBy: { order: "asc" },
         include: { node: { select: { id: true, title: true, technologies: true } } },
       },
-      pathProjects: { select: { id: true, projectId: true } },
+      pathProjects: {
+        orderBy: { order: "asc" },
+        select: {
+          id: true,
+          projectId: true,
+          order: true,
+          project: { select: { slug: true } },
+          _count: { select: { submissions: true } },
+        },
+      },
     },
   });
 
   for (const path of paths) {
-    const isFullStackOrMern = /full[- ]?stack|mern/i.test(`${path.role.title} ${path.title}`);
+    const { isFullStackOrMern, isMernPath, reactNode } = classifySeedPathStack(path);
     if (!isFullStackOrMern) continue;
+
+    // Clean up unintended pilot associations added by earlier seed runs if no submissions exist.
+    const unintendedLinks = path.pathProjects.filter((link) => {
+      if (link._count.submissions > 0) return false;
+      if (link.project.slug === "pilot-mern-task-manager" && !isMernPath) return true;
+      if (link.project.slug === "pilot-react-portfolio" && !reactNode) return true;
+      return false;
+    });
+
+    if (unintendedLinks.length > 0) {
+      await prisma.$transaction(async (tx) => {
+        await tx.pathProject.deleteMany({
+          where: { id: { in: unintendedLinks.map((item) => item.id) } },
+        });
+        const remaining = await tx.pathProject.findMany({
+          where: { pathId: path.id },
+          orderBy: { order: "asc" },
+          select: { id: true },
+        });
+        for (let index = 0; index < remaining.length; index += 1) {
+          const item = remaining[index];
+          if (item) {
+            await tx.pathProject.update({
+              where: { id: item.id },
+              data: { order: -(index + 1) },
+            });
+          }
+        }
+        for (let index = 0; index < remaining.length; index += 1) {
+          const item = remaining[index];
+          if (item) {
+            await tx.pathProject.update({
+              where: { id: item.id },
+              data: { order: index + 1 },
+            });
+          }
+        }
+      });
+      console.log(`Removed ${unintendedLinks.length} unintended pilot association(s) from "${path.title}".`);
+      continue;
+    }
 
     if (path.pathProjects.length > 0) {
       console.log(`Path "${path.title}" already has ${path.pathProjects.length} project association(s); skipping automatic linking.`);
       continue;
     }
 
-    const reactNode = path.pathNodes.find((link) =>
-      /react/i.test(`${link.node.title} ${link.node.technologies.join(" ")}`),
-    )?.node;
-    const lastNode = path.pathNodes[path.pathNodes.length - 1]?.node;
-
-    const linksToCreate: Array<{
-      slug: string;
-      nodeId: string | null;
-      order: number;
-      stage: "FS_0" | "FS_1";
-      isProgressionRequirement: boolean;
-    }> = [
-      {
-        slug: "pilot-react-portfolio",
-        nodeId: reactNode?.id ?? null,
-        order: 1,
-        stage: "FS_0",
-        isProgressionRequirement: Boolean(reactNode),
-      },
-      {
-        slug: "fs0-general-ecommerce",
-        nodeId: null,
-        order: 2,
-        stage: "FS_0",
-        isProgressionRequirement: true,
-      },
-      {
-        slug: "pilot-mern-task-manager",
-        nodeId: lastNode && lastNode.id !== reactNode?.id ? lastNode.id : null,
-        order: 3,
-        stage: "FS_0",
-        isProgressionRequirement: false,
-      },
-      {
-        slug: "fs1-individual-real-product",
-        nodeId: null,
-        order: 4,
-        stage: "FS_1",
-        isProgressionRequirement: true,
-      },
-    ];
-
+    const linksToCreate = buildDefaultPathProjectLinks(path);
     for (const link of linksToCreate) {
       const projectId = projectIdsBySlug.get(link.slug);
       if (!projectId) continue;
@@ -441,7 +528,6 @@ async function main() {
           projectId,
           nodeId: link.nodeId,
           order: link.order,
-          stage: link.stage,
           isProgressionRequirement: link.isProgressionRequirement,
         },
       });
@@ -450,11 +536,13 @@ async function main() {
   }
 }
 
-main()
-  .catch((error) => {
-    console.error("Project seed failed:", error);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+if (require.main === module) {
+  main()
+    .catch((error) => {
+      console.error("Project seed failed:", error);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      await prisma.$disconnect();
+    });
+}

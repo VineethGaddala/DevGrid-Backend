@@ -2,8 +2,6 @@ import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
 import type { LearningNode } from "../types/learningPath";
 
-const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
-
 export const pathNodesInclude = {
   pathNodes: {
     orderBy: { order: "asc" },
@@ -43,18 +41,6 @@ export class SharedNodeError extends Error {
     this.name = "SharedNodeError";
   }
 }
-
-const rebuildSnapshots = async (tx: Prisma.TransactionClient, pathIds: string[]) => {
-  if (!pathIds.length) return;
-  const paths = await tx.path.findMany({
-    where: { id: { in: pathIds } },
-    select: { id: true, pathNodes: pathNodesInclude.pathNodes },
-  });
-  for (const path of paths) {
-    const nodes = toLearningNodes(path.pathNodes);
-    await tx.path.update({ where: { id: path.id }, data: { technologiesJson: inputJson(nodes) } });
-  }
-};
 
 const revalidateSharedAssessments = async (tx: Prisma.TransactionClient, nodeIds: string[]) => {
   if (!nodeIds.length) return;
@@ -102,22 +88,64 @@ export const syncSharedPathNodes = async (
         where: { id: node.id },
         data: { title: node.title, icon: node.icon, technologies: node.technologies },
       });
-      await tx.learningResource.deleteMany({ where: { nodeId: node.id } });
     } else {
       await tx.learningNode.create({
         data: { id: node.id, roleId, title: node.title, icon: node.icon, technologies: node.technologies },
       });
     }
-    if (node.resources.length) {
-      await tx.learningResource.createMany({
-        data: node.resources.map((resource) => ({
+
+    const existingResources = existing
+      ? await tx.learningResource.findMany({
+          where: { nodeId: node.id },
+          select: { id: true },
+        })
+      : [];
+    const existingResourceIds = new Set(existingResources.map((resource) => resource.id));
+    const nextResourceIds = node.resources.map((resource) => resource.id);
+
+    if (existing) {
+      await tx.learningResource.deleteMany({
+        where: nextResourceIds.length
+          ? { nodeId: node.id, id: { notIn: nextResourceIds } }
+          : { nodeId: node.id },
+      });
+    }
+
+    const resourcesToCreate: Array<{
+      id: string;
+      nodeId: string;
+      title: string;
+      url: string;
+      type: string;
+      isPrimary: boolean;
+    }> = [];
+
+    for (const resource of node.resources) {
+      if (existingResourceIds.has(resource.id)) {
+        await tx.learningResource.update({
+          where: { id: resource.id },
+          data: {
+            title: resource.title,
+            url: resource.url,
+            type: resource.type,
+            isPrimary: resource.isPrimary,
+          },
+        });
+      } else {
+        resourcesToCreate.push({
           id: resource.id,
           nodeId: node.id,
           title: resource.title,
           url: resource.url,
           type: resource.type,
           isPrimary: resource.isPrimary,
-        })),
+        });
+      }
+    }
+
+    if (resourcesToCreate.length) {
+      await tx.learningResource.createMany({
+        data: resourcesToCreate,
       });
     }
   }
@@ -128,12 +156,7 @@ export const syncSharedPathNodes = async (
     await tx.pathNode.createMany({ data: nodes.map((node) => ({ pathId, nodeId: node.id, order: node.order })) });
   }
 
-  const affectedPaths = await tx.pathNode.findMany({
-    where: { nodeId: { in: [...changedNodeIds] } },
-    select: { pathId: true },
-  });
   await revalidateSharedAssessments(tx, [...changedNodeIds]);
-  await rebuildSnapshots(tx, [...new Set([pathId, ...affectedPaths.map((entry) => entry.pathId)])]);
 };
 
 export const getPathNodes = async (pathId: string) => {

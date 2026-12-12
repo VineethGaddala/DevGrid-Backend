@@ -118,10 +118,6 @@ export const deliverPushNotification = async (notificationId: string) => {
         { TTL: 24 * 60 * 60, urgency: notification.type === "CHEER" ? "high" : "normal" },
       );
       delivered = true;
-      await prisma.pushSubscription.update({
-        where: { id: subscription.id },
-        data: { lastUsedAt: new Date() },
-      });
     } catch (error: unknown) {
       const statusCode =
         typeof error === "object" && error && "statusCode" in error
@@ -195,7 +191,7 @@ export const processOutboxBatch = async (batchSize = 20) => {
       await handleOutboxJob(job.type, job.payload);
       await prisma.outboxJob.update({
         where: { id: job.id },
-        data: { status: "COMPLETED", processedAt: new Date(), lockedAt: null, lockedBy: null },
+        data: { status: "COMPLETED", lockedAt: null, lockedBy: null },
       });
     } catch (error: unknown) {
       if (error instanceof GroqRequestError && error.retryable) {

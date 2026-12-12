@@ -4,7 +4,7 @@ import { randomBytes } from 'crypto';
 import { UserState } from '../generated/prisma/client';
 import { generateAccessToken } from "../utils/tokenUtils";
 import { prisma } from "../lib/prisma";
-import { normalizeLearningNodes } from "../services/learningNodeService";
+import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { syncNodeProgress } from "../services/nodeProgressService";
 import { syncProjectProgress } from "../services/projectProgressionService";
 
@@ -24,7 +24,7 @@ export const selectRole = async (req: Request, res: Response) => {
                 id: true,
                 title: true,
                 roleId: true,
-                technologiesJson: true,
+                pathNodes: pathNodesInclude.pathNodes,
                 role: { select: { title: true, availability: true } },
             },
         });
@@ -37,7 +37,7 @@ export const selectRole = async (req: Request, res: Response) => {
             return res.status(403).json({ message: 'This role is not currently available for selection.' });
         }
 
-        const nodes = normalizeLearningNodes(path.technologiesJson);
+        const nodes = toLearningNodes(path.pathNodes);
         if (!nodes.length) {
             return res.status(400).json({ message: 'This learning path does not contain any learning nodes yet.' });
         }
