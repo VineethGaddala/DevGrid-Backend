@@ -51,5 +51,6 @@ export interface NormalizedProjectInput {
   status: ProjectStatusValue;
   roleId: string | null;
   isAiReviewPilot: boolean;
+  requiresAutomatedTests: boolean;
   requiresGitHubActionsEvidence: boolean;
 }

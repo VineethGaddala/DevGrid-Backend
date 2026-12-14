@@ -19,6 +19,7 @@ export interface LearningNodeProjectSummary {
   status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
   roleId: string | null;
   isAiReviewPilot: boolean;
+  requiresAutomatedTests: boolean;
   requiresGitHubActionsEvidence: boolean;
 }
 

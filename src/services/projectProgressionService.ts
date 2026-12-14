@@ -120,6 +120,7 @@ const loadPathSequence = async (db: DatabaseClient, pathId: string) => {
               mode: true,
               status: true,
               isAiReviewPilot: true,
+              requiresAutomatedTests: true,
               requiresGitHubActionsEvidence: true,
             },
           },

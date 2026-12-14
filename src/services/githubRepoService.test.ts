@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  fetchGitHubActionsEvidence,
+  fetchGitHubRawFile,
+  fetchGitHubRepoTree,
+  GitHubFetchError,
   GitHubRepoValidationError,
   parsePublicGitHubRepoUrl,
   verifyAndFetchGitHubRepoSnapshot,
@@ -100,5 +104,70 @@ describe("githubRepoService", () => {
     } finally {
       if (previous !== undefined) process.env.GITHUB_VERIFY_STRICT = previous;
     }
+  });
+
+  it("fetches commit-pinned repo tree blobs and treats empty repo (409) as empty list", async () => {
+    const sha = "b".repeat(40);
+    const treeResult = await fetchGitHubRepoTree("octocat", "app", sha, {
+      get: async <T = unknown>() => ({
+        data: {
+          truncated: false,
+          tree: [
+            { path: "src", type: "tree", size: 0 },
+            { path: "README.md", type: "blob", size: 420 },
+            { path: "src/index.ts", type: "blob", size: 950 },
+          ],
+        } as T,
+      }),
+    });
+
+    expect(treeResult.truncated).toBe(false);
+    expect(treeResult.entries).toEqual([
+      { path: "README.md", size: 420 },
+      { path: "src/index.ts", size: 950 },
+    ]);
+
+    const emptyResult = await fetchGitHubRepoTree("octocat", "empty", sha, {
+      get: async () => {
+        throw { response: { status: 409 } };
+      },
+    });
+    expect(emptyResult).toEqual({ entries: [], truncated: false });
+
+    await expect(
+      fetchGitHubRepoTree("octocat", "app", sha, {
+        get: async () => {
+          throw { response: { status: 429 } };
+        },
+      }),
+    ).rejects.toBeInstanceOf(GitHubFetchError);
+  });
+
+  it("fetches raw files with binary skipping, truncation, and GitHub Actions evidence", async () => {
+    const sha = "c".repeat(40);
+    const longFile = await fetchGitHubRawFile("octocat", "app", sha, "src/App.tsx", 10, {
+      get: async <T = unknown>() => ({ data: "0123456789abcdef" as T }),
+    });
+    expect(longFile.truncated).toBe(true);
+    expect(longFile.content).toContain("0123456789");
+    expect(longFile.content).toContain("truncated");
+
+    const binaryFile = await fetchGitHubRawFile("octocat", "app", sha, "logo.png", 100, {
+      get: async <T = unknown>() => ({ data: "PNG\u0000binary" as T }),
+    });
+    expect(binaryFile.content).toBeNull();
+    expect(binaryFile.skippedReason).toBe("binary_file");
+
+    const actions = await fetchGitHubActionsEvidence("octocat", "app", sha, {
+      get: async <T = unknown>() => ({
+        data: {
+          total_count: 1,
+          workflow_runs: [{ name: "CI", status: "completed", conclusion: "success", html_url: "https://github.com/octocat/app/actions/runs/1" }],
+        } as T,
+      }),
+    });
+    expect(actions.checked).toBe(true);
+    expect(actions.hasSuccessfulRun).toBe(true);
+    expect(actions.runs[0]?.name).toBe("CI");
   });
 });

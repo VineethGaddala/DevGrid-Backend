@@ -20,7 +20,7 @@ import { pruneStaleTokens } from './Controller/authController'
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const OUTBOX_INTERVAL_MS = 2 * 60 * 1000;
+const OUTBOX_INTERVAL_MS = 15_000;
 let outboxRunInProgress = false;
 
 const runOutboxOnce = async () => {
@@ -28,7 +28,7 @@ const runOutboxOnce = async () => {
 
   outboxRunInProgress = true;
   try {
-    await processOutboxBatch(1);
+    await processOutboxBatch(10);
     return true;
   } finally {
     outboxRunInProgress = false;

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
-import { Prisma, ProjectStage, ProjectStatus, ProjectSubmissionStatus } from "../../generated/prisma/client";
+import { AiReviewStatus, Prisma, ProjectStage, ProjectStatus, ProjectSubmissionStatus } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
+import { enqueueProjectAiReview } from "../../services/aiCodeReview/projectAiReviewService";
 import { createNotificationWithOutbox } from "../../services/notificationService";
 import { getPeerContextByUserPathId, PeerUnavailableError, recordProgressPeerEffects } from "../../services/peerService";
 import { advanceProgressionAfterProjectApproval } from "../../services/projectProgressionService";
@@ -60,6 +61,7 @@ const serializeAdminProject = (project: {
   roleId: string | null;
   role?: { id: string; title: string } | null;
   isAiReviewPilot: boolean;
+  requiresAutomatedTests: boolean;
   requiresGitHubActionsEvidence: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -108,6 +110,7 @@ const serializeAdminProject = (project: {
     roleId: project.roleId,
     ...(project.role !== undefined ? { role: project.role } : {}),
     isAiReviewPilot: project.isAiReviewPilot,
+    requiresAutomatedTests: project.requiresAutomatedTests,
     requiresGitHubActionsEvidence: project.requiresGitHubActionsEvidence,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
@@ -275,6 +278,7 @@ export const createProject = async (req: Request, res: Response) => {
         status: input.status,
         roleId: input.roleId,
         isAiReviewPilot: input.isAiReviewPilot,
+        requiresAutomatedTests: input.requiresAutomatedTests,
         requiresGitHubActionsEvidence: input.requiresGitHubActionsEvidence,
         createdById: userId,
       },
@@ -342,6 +346,7 @@ export const updateProject = async (req: Request, res: Response) => {
           status: input.status,
           roleId: input.roleId,
           isAiReviewPilot: input.isAiReviewPilot,
+          requiresAutomatedTests: input.requiresAutomatedTests,
           requiresGitHubActionsEvidence: input.requiresGitHubActionsEvidence,
         },
         include: { role: { select: { id: true, title: true } } },
@@ -405,6 +410,7 @@ export const deleteProject = async (req: Request, res: Response) => {
 export const listProjectSubmissions = async (req: Request, res: Response) => {
   try {
     const status = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const aiReviewStatus = typeof req.query.aiReviewStatus === "string" ? req.query.aiReviewStatus.trim().toUpperCase() : "";
     const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : "";
     const pathId = typeof req.query.pathId === "string" ? req.query.pathId.trim() : "";
     const { page, limit } = pagination(req);
@@ -427,8 +433,21 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
       return sendError(res, 422, "Invalid submission status filter.", "INVALID_SUBMISSION_STATUS");
     }
 
+    const allowedAiStatuses = new Set<AiReviewStatus>([
+      "NOT_REQUIRED",
+      "SKIPPED_UNVERIFIED",
+      "QUEUED",
+      "PROCESSING",
+      "COMPLETED",
+      "FAILED",
+    ]);
+    if (aiReviewStatus && !allowedAiStatuses.has(aiReviewStatus as AiReviewStatus)) {
+      return sendError(res, 422, "Invalid AI review status filter.", "INVALID_AI_REVIEW_STATUS");
+    }
+
     const where = {
       ...(status ? { status: status as ProjectSubmissionStatus } : {}),
+      ...(aiReviewStatus ? { aiReviewStatus: aiReviewStatus as AiReviewStatus } : {}),
       ...(projectId ? { projectId } : {}),
       ...(pathId ? { userPath: { pathId } } : {}),
     };
@@ -448,7 +467,16 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
               studentProfile: { select: { firstName: true, lastName: true, username: true } },
             },
           },
-          project: { select: { id: true, title: true, stage: true, isAiReviewPilot: true } },
+          project: {
+            select: {
+              id: true,
+              title: true,
+              stage: true,
+              isAiReviewPilot: true,
+              requiresAutomatedTests: true,
+              requiresGitHubActionsEvidence: true,
+            },
+          },
           userPath: {
             select: {
               path: { select: { id: true, title: true } },
@@ -471,6 +499,11 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
         branchName: item.branchName,
         commitSha: item.commitSha,
         repoVerificationStatus: item.repoVerificationStatus,
+        aiReviewStatus: item.aiReviewStatus,
+        aiReviewVerdict: item.aiReviewVerdict,
+        aiReviewJson: item.aiReviewJson,
+        aiReviewError: item.aiReviewError,
+        aiReviewedAt: item.aiReviewedAt,
         liveUrl: item.liveUrl,
         notes: item.notes,
         status: item.status,
@@ -494,6 +527,79 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
   } catch (error) {
     console.error("Failed to list project submissions:", error);
     return sendError(res, 500, "Could not load project submissions.", "SUBMISSIONS_FETCH_FAILED");
+  }
+};
+
+export const retryProjectSubmissionAiReview = async (req: Request, res: Response) => {
+  const adminId = req.user?.sub;
+  if (!adminId) return sendError(res, 401, "Authentication required.", "UNAUTHENTICATED");
+  const submissionId = typeof req.params.submissionId === "string" ? req.params.submissionId.trim() : "";
+  if (!isValidUuid(submissionId)) return sendError(res, 400, "Valid Submission ID is required.", "INVALID_SUBMISSION_ID");
+
+  try {
+    const queued = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT upp."id"
+        FROM "UserProjectProgress" upp
+        INNER JOIN "ProjectSubmission" ps ON ps."progressId" = upp."id"
+        WHERE ps."id" = ${submissionId}
+        FOR UPDATE OF upp
+      `;
+
+      const submission = await tx.projectSubmission.findUnique({
+        where: { id: submissionId },
+        include: {
+          progress: { select: { latestSubmissionId: true, status: true } },
+          project: { select: { id: true, isAiReviewPilot: true } },
+        },
+      });
+      if (!submission) {
+        throw new ReviewStateError(404, "Submission not found.", "SUBMISSION_NOT_FOUND");
+      }
+      if (submission.progress.latestSubmissionId !== submission.id) {
+        throw new ReviewStateError(409, "Only the latest submission version can run AI review.", "STALE_SUBMISSION");
+      }
+      if (submission.status === "APPROVED" || submission.progress.status === "APPROVED") {
+        throw new ReviewStateError(409, "Approved submissions cannot trigger AI review.", "SUBMISSION_ALREADY_APPROVED");
+      }
+      if (!submission.project.isAiReviewPilot) {
+        throw new ReviewStateError(422, "AI code reviewer is not enabled for this project.", "AI_REVIEW_NOT_ENABLED");
+      }
+      if (submission.repoVerificationStatus !== "VERIFIED" || !submission.commitSha) {
+        throw new ReviewStateError(
+          422,
+          "Only submissions that passed Git verification with a valid commit SHA can run AI review.",
+          "GIT_VERIFICATION_REQUIRED",
+        );
+      }
+      if (submission.aiReviewStatus === "QUEUED" || submission.aiReviewStatus === "PROCESSING") {
+        throw new ReviewStateError(409, "AI review is already queued or in progress for this submission.", "AI_REVIEW_ALREADY_ACTIVE");
+      }
+
+      await tx.projectSubmission.update({
+        where: { id: submission.id },
+        data: {
+          aiReviewStatus: "QUEUED",
+          aiReviewError: null,
+        },
+      });
+
+      await enqueueProjectAiReview(tx, {
+        submissionId: submission.id,
+        projectId: submission.projectId,
+        commitSha: submission.commitSha,
+      });
+
+      return { submissionId: submission.id, aiReviewStatus: "QUEUED" as const };
+    });
+
+    return res.status(202).json(queued);
+  } catch (error) {
+    if (error instanceof ReviewStateError) {
+      return sendError(res, error.status, error.message, error.code, error.details);
+    }
+    console.error("Failed to queue AI review retry:", error);
+    return sendError(res, 500, "Could not queue AI code review.", "AI_REVIEW_QUEUE_FAILED");
   }
 };
 

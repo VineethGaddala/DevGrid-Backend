@@ -14,6 +14,7 @@ const {
   broadcastToRoleMock,
   broadcastToUserMock,
   syncSharedPathNodesMock,
+  enqueueProjectAiReviewMock,
 } = vi.hoisted(() => ({
   prismaMock: {
     $transaction: vi.fn(),
@@ -34,6 +35,7 @@ const {
   broadcastToRoleMock: vi.fn(),
   broadcastToUserMock: vi.fn(),
   syncSharedPathNodesMock: vi.fn(),
+  enqueueProjectAiReviewMock: vi.fn(),
 }));
 
 vi.mock("../lib/prisma", () => ({
@@ -61,6 +63,10 @@ vi.mock("../services/githubRepoService", () => ({
 
 vi.mock("../services/notificationService", () => ({
   createNotificationWithOutbox: createNotificationMock,
+}));
+
+vi.mock("../services/aiCodeReview/projectAiReviewService", () => ({
+  enqueueProjectAiReview: enqueueProjectAiReviewMock,
 }));
 
 vi.mock("../services/peerService", () => ({
@@ -102,6 +108,7 @@ import {
   getProjectById,
   listProjects,
   listProjectSubmissions,
+  retryProjectSubmissionAiReview,
   reviewProjectSubmission,
 } from "./admin/projectAdminController";
 import { getProjectDetail, submitProject } from "./projectController";
@@ -615,5 +622,147 @@ describe("critical and medium severity fixes", () => {
 
     expect(res.statusCode).toBe(200);
     expect(capturedDecisionNote).toBe("Please add unit tests for auth");
+  });
+
+  it("submitProject queues AI review only when isAiReviewPilot=true and Git verification is VERIFIED", async () => {
+    const sha = "f".repeat(40);
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+
+    const runSubmitCase = async (isAiReviewPilot: boolean, verificationStatus: "VERIFIED" | "UNVERIFIED_UNAVAILABLE", commitSha: string | null) => {
+      loadOrSyncUserPathProgressMock.mockResolvedValueOnce({
+        items: [
+          {
+            nodeId: UUID_2,
+            progressId: "prog-1",
+            status: "NOT_SUBMITTED",
+            latestSubmission: null,
+            project: { id: UUID_3, isAiReviewPilot },
+          },
+        ],
+      });
+      verifyRepoMock.mockResolvedValueOnce({
+        canonicalUrl: "https://github.com/octocat/repo",
+        owner: "octocat",
+        repo: "repo",
+        branchName: verificationStatus === "VERIFIED" ? "main" : null,
+        commitSha,
+        verificationStatus,
+        metadata: {},
+      });
+
+      let createdData: Record<string, unknown> | undefined;
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+        userProjectProgress: {
+          findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "prog-1", status: "NOT_SUBMITTED", submissions: [] }),
+          update: vi.fn().mockResolvedValue({ id: "prog-1" }),
+        },
+        projectSubmission: {
+          create: vi.fn().mockImplementation(async (args: { data: Record<string, unknown> }) => {
+            createdData = args.data;
+            return {
+              id: UUID_4,
+              version: 1,
+              repositoryUrl: "https://github.com/octocat/repo",
+              status: "SUBMITTED",
+            };
+          }),
+        },
+      };
+      prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx));
+
+      const res = createMockResponse();
+      await submitProject(
+        {
+          user: { sub: "student-1" },
+          params: { projectId: UUID_3 },
+          body: { repositoryUrl: "https://github.com/octocat/repo" },
+        } as unknown as Request,
+        res,
+      );
+      return { res, createdData };
+    };
+
+    const queuedCase = await runSubmitCase(true, "VERIFIED", sha);
+    expect(queuedCase.res.statusCode).toBe(201);
+    expect(queuedCase.createdData?.aiReviewStatus).toBe("QUEUED");
+    expect((queuedCase.res.body.submission as Record<string, unknown>).aiReviewStatus).toBeUndefined();
+    expect(enqueueProjectAiReviewMock).toHaveBeenCalledTimes(1);
+
+    enqueueProjectAiReviewMock.mockClear();
+    const unverifiedCase = await runSubmitCase(true, "UNVERIFIED_UNAVAILABLE", null);
+    expect(unverifiedCase.res.statusCode).toBe(201);
+    expect(unverifiedCase.createdData?.aiReviewStatus).toBe("SKIPPED_UNVERIFIED");
+    expect(enqueueProjectAiReviewMock).not.toHaveBeenCalled();
+
+    const nonPilotCase = await runSubmitCase(false, "VERIFIED", sha);
+    expect(nonPilotCase.res.statusCode).toBe(201);
+    expect(nonPilotCase.createdData?.aiReviewStatus).toBe("NOT_REQUIRED");
+    expect(enqueueProjectAiReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("listProjectSubmissions validates aiReviewStatus filter and retryProjectSubmissionAiReview enforces guards", async () => {
+    const badFilterRes = createMockResponse();
+    await listProjectSubmissions({ query: { aiReviewStatus: "BOGUS" } } as unknown as Request, badFilterRes);
+    expect(badFilterRes.statusCode).toBe(422);
+    expect(badFilterRes.body.code).toBe("INVALID_AI_REVIEW_STATUS");
+
+    const txUnverified = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          projectId: UUID_2,
+          status: "SUBMITTED",
+          repoVerificationStatus: "UNVERIFIED_UNAVAILABLE",
+          commitSha: null,
+          aiReviewStatus: "SKIPPED_UNVERIFIED",
+          progress: { latestSubmissionId: UUID_1, status: "SUBMITTED" },
+          project: { id: UUID_2, isAiReviewPilot: true },
+        }),
+      },
+    };
+    prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof txUnverified) => Promise<unknown>) => cb(txUnverified));
+    const unverifiedRes = createMockResponse();
+    await retryProjectSubmissionAiReview(
+      { user: { sub: "admin-1" }, params: { submissionId: UUID_1 } } as unknown as Request,
+      unverifiedRes,
+    );
+    expect(unverifiedRes.statusCode).toBe(422);
+    expect(unverifiedRes.body.code).toBe("GIT_VERIFICATION_REQUIRED");
+
+    const sha = "a".repeat(40);
+    const txValid = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          projectId: UUID_2,
+          status: "SUBMITTED",
+          repoVerificationStatus: "VERIFIED",
+          commitSha: sha,
+          aiReviewStatus: "FAILED",
+          progress: { latestSubmissionId: UUID_1, status: "SUBMITTED" },
+          project: { id: UUID_2, isAiReviewPilot: true },
+        }),
+        update: vi.fn().mockResolvedValue({ id: UUID_1, aiReviewStatus: "QUEUED" }),
+      },
+    };
+    prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof txValid) => Promise<unknown>) => cb(txValid));
+    const validRes = createMockResponse();
+    await retryProjectSubmissionAiReview(
+      { user: { sub: "admin-1" }, params: { submissionId: UUID_1 } } as unknown as Request,
+      validRes,
+    );
+    expect(validRes.statusCode).toBe(202);
+    expect(validRes.body).toEqual({ submissionId: UUID_1, aiReviewStatus: "QUEUED" });
+    expect(enqueueProjectAiReviewMock).toHaveBeenCalledWith(txValid, {
+      submissionId: UUID_1,
+      projectId: UUID_2,
+      commitSha: sha,
+    });
   });
 });

@@ -93,8 +93,62 @@ export interface GitHubHttpClient {
       timeout: number;
       maxRedirects: number;
       maxContentLength: number;
+      responseType?: "text" | "json";
+      transformResponse?: Array<(data: unknown) => unknown>;
     },
   ) => Promise<{ data: T }>;
+}
+
+export class GitHubFetchError extends Error {
+  retryable: boolean;
+  status?: number | undefined;
+  retryAfterMs?: number | undefined;
+
+  constructor(
+    message: string,
+    retryable: boolean,
+    status?: number,
+    retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = "GitHubFetchError";
+    this.retryable = retryable;
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export interface RepoTreeEntry {
+  path: string;
+  size: number;
+}
+
+export interface GitHubRepoTreeResult {
+  entries: RepoTreeEntry[];
+  truncated: boolean;
+}
+
+export interface GitHubActionsRunSummary {
+  name: string;
+  status: string | null;
+  conclusion: string | null;
+  htmlUrl: string | null;
+}
+
+export interface GitHubActionsEvidenceResult {
+  checked: boolean;
+  totalRuns: number;
+  hasSuccessfulRun: boolean;
+  runs: GitHubActionsRunSummary[];
+  warning?: string | undefined;
+}
+
+export interface FetchedGitHubFile {
+  path: string;
+  content: string | null;
+  originalLength: number;
+  truncated: boolean;
+  skippedReason?: string | undefined;
 }
 
 const defaultHttpClient: GitHubHttpClient = axios;
@@ -207,6 +261,234 @@ export const verifyAndFetchGitHubRepoSnapshot = async (
           ? "GitHub API rate limit reached; commit SHA will be captured when verified."
           : "GitHub API was unreachable during submission; repository URL format was validated.",
       },
+    };
+  }
+};
+
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+
+const assertSafeRepoCoordinates = (owner: string, repo: string, commitSha: string) => {
+  if (!OWNER_PATTERN.test(owner) || !REPO_PATTERN.test(repo) || repo === "." || repo === "..") {
+    throw new GitHubFetchError("Invalid GitHub repository owner or name.", false, 422);
+  }
+  if (!COMMIT_SHA_PATTERN.test(commitSha)) {
+    throw new GitHubFetchError("A valid 40-character Git commit SHA is required.", false, 422);
+  }
+};
+
+const extractAxiosStatus = (error: unknown): { status?: number | undefined; retryAfterMs?: number | undefined } => {
+  if (isAxiosError(error)) {
+    const retryHeader = error.response?.headers?.["retry-after"];
+    const retrySeconds = Number(retryHeader);
+    return {
+      status: error.response?.status,
+      retryAfterMs: Number.isFinite(retrySeconds) && retrySeconds >= 0 ? retrySeconds * 1000 : undefined,
+    };
+  }
+  if (typeof error === "object" && error && "response" in error) {
+    return {
+      status: (error as { response?: { status?: number } }).response?.status,
+    };
+  }
+  return {};
+};
+
+export const fetchGitHubRepoTree = async (
+  owner: string,
+  repo: string,
+  commitSha: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubRepoTreeResult> => {
+  assertSafeRepoCoordinates(owner, repo, commitSha);
+  const treeEndpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${commitSha}?recursive=1`;
+
+  try {
+    const response = await httpClient.get<{
+      truncated?: boolean;
+      tree?: Array<{ path?: string; type?: string; size?: number }>;
+    }>(treeEndpoint, {
+      headers: githubHeaders(),
+      timeout: 10_000,
+      maxRedirects: 0,
+      maxContentLength: 2 * 1024 * 1024,
+    });
+
+    const rawTree = Array.isArray(response.data?.tree) ? response.data.tree : [];
+    const entries: RepoTreeEntry[] = [];
+    for (const item of rawTree) {
+      if (item.type !== "blob" || typeof item.path !== "string" || !item.path.trim()) continue;
+      entries.push({
+        path: item.path,
+        size: typeof item.size === "number" && Number.isFinite(item.size) ? item.size : 0,
+      });
+    }
+
+    return {
+      entries,
+      truncated: Boolean(response.data?.truncated),
+    };
+  } catch (error: unknown) {
+    if (error instanceof GitHubFetchError) throw error;
+    const { status, retryAfterMs } = extractAxiosStatus(error);
+    if (status === 409) {
+      return { entries: [], truncated: false };
+    }
+    if (status === 404) {
+      throw new GitHubFetchError(
+        "Submitted repository or commit SHA was not found on GitHub (it may be private or force-pushed).",
+        false,
+        404,
+      );
+    }
+    const retryable = !status || status === 403 || status === 408 || status === 429 || status >= 500;
+    throw new GitHubFetchError(
+      `Failed to fetch repository file tree from GitHub${status ? ` (HTTP ${status})` : ""}.`,
+      retryable,
+      status,
+      retryAfterMs,
+    );
+  }
+};
+
+export const fetchGitHubActionsEvidence = async (
+  owner: string,
+  repo: string,
+  commitSha: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubActionsEvidenceResult> => {
+  assertSafeRepoCoordinates(owner, repo, commitSha);
+  const runsEndpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?head_sha=${commitSha}&per_page=10`;
+
+  try {
+    const response = await httpClient.get<{
+      total_count?: number;
+      workflow_runs?: Array<{
+        name?: string;
+        status?: string | null;
+        conclusion?: string | null;
+        html_url?: string | null;
+      }>;
+    }>(runsEndpoint, {
+      headers: githubHeaders(),
+      timeout: 6_000,
+      maxRedirects: 0,
+      maxContentLength: 512 * 1024,
+    });
+
+    const runs: GitHubActionsRunSummary[] = Array.isArray(response.data?.workflow_runs)
+      ? response.data.workflow_runs.slice(0, 10).map((run) => ({
+          name: typeof run.name === "string" && run.name.trim() ? run.name : "Workflow",
+          status: run.status ?? null,
+          conclusion: run.conclusion ?? null,
+          htmlUrl: typeof run.html_url === "string" ? run.html_url : null,
+        }))
+      : [];
+
+    const totalRuns = typeof response.data?.total_count === "number" ? response.data.total_count : runs.length;
+    const hasSuccessfulRun = runs.some((run) => run.conclusion === "success");
+
+    return {
+      checked: true,
+      totalRuns,
+      hasSuccessfulRun,
+      runs,
+    };
+  } catch (error: unknown) {
+    const { status } = extractAxiosStatus(error);
+    return {
+      checked: false,
+      totalRuns: 0,
+      hasSuccessfulRun: false,
+      runs: [],
+      warning: `Could not query GitHub Actions runs${status ? ` (HTTP ${status})` : ""}.`,
+    };
+  }
+};
+
+export const fetchGitHubRawFile = async (
+  owner: string,
+  repo: string,
+  commitSha: string,
+  filePath: string,
+  maxChars = 12_000,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<FetchedGitHubFile> => {
+  assertSafeRepoCoordinates(owner, repo, commitSha);
+  const segments = filePath.split("/").filter(Boolean);
+  if (!segments.length || segments.some((segment) => segment === "." || segment === "..")) {
+    return {
+      path: filePath,
+      content: null,
+      originalLength: 0,
+      truncated: false,
+      skippedReason: "invalid_path",
+    };
+  }
+
+  const encodedPath = segments.map((segment) => encodeURIComponent(segment)).join("/");
+  const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${commitSha}/${encodedPath}`;
+
+  try {
+    const response = await httpClient.get<unknown>(rawUrl, {
+      headers: {
+        "User-Agent": "DevGrid-Project-Submission",
+      },
+      timeout: 7_000,
+      maxRedirects: 0,
+      maxContentLength: 256 * 1024,
+      responseType: "text",
+      transformResponse: [(data) => data],
+    });
+
+    const rawText = typeof response.data === "string"
+      ? response.data
+      : response.data !== undefined && response.data !== null
+        ? JSON.stringify(response.data, null, 2)
+        : "";
+
+    if (rawText.includes("\u0000")) {
+      return {
+        path: filePath,
+        content: null,
+        originalLength: rawText.length,
+        truncated: false,
+        skippedReason: "binary_file",
+      };
+    }
+
+    const originalLength = rawText.length;
+    if (originalLength > maxChars) {
+      return {
+        path: filePath,
+        content: `${rawText.slice(0, maxChars)}\n\n[... truncated at ${maxChars} of ${originalLength} chars ...]`,
+        originalLength,
+        truncated: true,
+      };
+    }
+
+    return {
+      path: filePath,
+      content: rawText,
+      originalLength,
+      truncated: false,
+    };
+  } catch (error: unknown) {
+    const { status } = extractAxiosStatus(error);
+    if (status === 404) {
+      return {
+        path: filePath,
+        content: null,
+        originalLength: 0,
+        truncated: false,
+        skippedReason: "not_found",
+      };
+    }
+    return {
+      path: filePath,
+      content: null,
+      originalLength: 0,
+      truncated: false,
+      skippedReason: status ? `http_${status}` : "fetch_failed",
     };
   }
 };

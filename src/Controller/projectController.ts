@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
-import { Prisma } from "../generated/prisma/client";
+import { AiReviewStatus, Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
+import { enqueueProjectAiReview } from "../services/aiCodeReview/projectAiReviewService";
 import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import {
@@ -59,6 +60,7 @@ const serializeProjectSpec = (project: {
   mode: string;
   status: string;
   isAiReviewPilot: boolean;
+  requiresAutomatedTests: boolean;
   requiresGitHubActionsEvidence: boolean;
 }) => ({
   id: project.id,
@@ -79,6 +81,7 @@ const serializeProjectSpec = (project: {
   mode: project.mode,
   status: project.status,
   isAiReviewPilot: project.isAiReviewPilot,
+  requiresAutomatedTests: project.requiresAutomatedTests,
   requiresGitHubActionsEvidence: project.requiresGitHubActionsEvidence,
 });
 
@@ -114,6 +117,7 @@ export const getMyProjects = async (req: Request, res: Response) => {
         order: entry.order,
         isProgressionRequirement: entry.isProgressionRequirement,
         isAiReviewPilot: entry.project.isAiReviewPilot,
+        requiresAutomatedTests: entry.project.requiresAutomatedTests,
         requiresGitHubActionsEvidence: entry.project.requiresGitHubActionsEvidence,
         status: entry.status,
         unlocked: entry.unlocked,
@@ -334,6 +338,11 @@ export const submitProject = async (req: Request, res: Response) => {
 
       const nextVersion = (latestVersion?.version ?? 0) + 1;
       const nextStatus = nextVersion === 1 ? "SUBMITTED" : "RESUBMITTED";
+      const aiReviewStatus: AiReviewStatus = !entry.project.isAiReviewPilot
+        ? "NOT_REQUIRED"
+        : repoSnapshot.verificationStatus !== "VERIFIED" || !repoSnapshot.commitSha
+          ? "SKIPPED_UNVERIFIED"
+          : "QUEUED";
 
       const submission = await tx.projectSubmission.create({
         data: {
@@ -350,9 +359,34 @@ export const submitProject = async (req: Request, res: Response) => {
           commitSha: repoSnapshot.commitSha,
           repoVerificationStatus: repoSnapshot.verificationStatus,
           repoMetadataJson: inputJson(repoSnapshot.metadata),
+          aiReviewStatus,
           liveUrl,
           notes: notes || null,
           status: nextStatus,
+        },
+        select: {
+          id: true,
+          userId: true,
+          userPathId: true,
+          nodeId: true,
+          projectId: true,
+          progressId: true,
+          version: true,
+          repositoryUrl: true,
+          repoOwner: true,
+          repoName: true,
+          branchName: true,
+          commitSha: true,
+          repoVerificationStatus: true,
+          repoMetadataJson: true,
+          liveUrl: true,
+          notes: true,
+          status: true,
+          decisionNote: true,
+          reviewedById: true,
+          reviewedAt: true,
+          submittedAt: true,
+          updatedAt: true,
         },
       });
 
@@ -363,6 +397,14 @@ export const submitProject = async (req: Request, res: Response) => {
           latestSubmissionId: submission.id,
         },
       });
+
+      if (aiReviewStatus === "QUEUED" && repoSnapshot.commitSha) {
+        await enqueueProjectAiReview(tx, {
+          submissionId: submission.id,
+          projectId,
+          commitSha: repoSnapshot.commitSha,
+        });
+      }
 
       return submission;
     });

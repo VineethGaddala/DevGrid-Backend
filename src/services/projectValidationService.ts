@@ -309,6 +309,7 @@ export const normalizeProjectInput = (body: unknown): NormalizedProjectInput => 
     status,
     roleId: rawRoleId,
     isAiReviewPilot: body.isAiReviewPilot === true,
+    requiresAutomatedTests: body.requiresAutomatedTests === false,
     requiresGitHubActionsEvidence: body.requiresGitHubActionsEvidence === true,
   };
 };

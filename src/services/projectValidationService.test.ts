@@ -37,8 +37,18 @@ describe("projectValidationService", () => {
     const normalized = normalizeProjectInput(baseProject);
     expect(normalized.slug).toBe("general-e-commerce-application");
     expect(normalized.stage).toBe("FS_0");
+    expect(normalized.requiresAutomatedTests).toBe(false);
+    expect(normalized.requiresGitHubActionsEvidence).toBe(false);
     expect(normalized.evaluationRubric[0]?.key).toBe("api-design");
     expect(normalized.evaluationRubric[0]?.required).toBe(true);
+
+    const withOptionalChecks = normalizeProjectInput({
+      ...baseProject,
+      requiresAutomatedTests: true,
+      requiresGitHubActionsEvidence: true,
+    });
+    expect(withOptionalChecks.requiresAutomatedTests).toBe(true);
+    expect(withOptionalChecks.requiresGitHubActionsEvidence).toBe(true);
   });
 
   it("rejects invalid live URLs pointing to non-HTTPS or private hosts", () => {

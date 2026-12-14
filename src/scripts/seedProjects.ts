@@ -12,6 +12,7 @@ const defaultProjects = [
     mode: "INDIVIDUAL" as const,
     status: "PUBLISHED" as const,
     isAiReviewPilot: true,
+    requiresAutomatedTests: false,
     requiresGitHubActionsEvidence: false,
     description:
       "Build a responsive personal engineering portfolio using React and TypeScript to showcase your projects, skills, and technical writing.",
@@ -22,7 +23,7 @@ const defaultProjects = [
       "Implement responsive layouts, accessible navigation, and client-side routing.",
       "Deploy a production-ready frontend bundle and document setup clearly.",
     ],
-    prerequisites: ["HTML & CSS", "JavaScript & TypeScript", "React.js fundamentals", "Git & GitHub"],
+    prerequisites: ["HTML & CSS", "JavaScript", "React.js fundamentals", "Git & GitHub"],
     functionalRequirements: [
       "Hero/overview section introducing your engineering focus.",
       "Filterable or categorized projects showcase with problem, stack, and live/repo links.",
@@ -30,7 +31,7 @@ const defaultProjects = [
       "Contact or inquiry section with client-side validation.",
     ],
     technicalRequirements: [
-      "Built with React and TypeScript with modular components.",
+      "Built with React with modular components.",
       "Responsive across mobile and desktop viewports.",
       "Clean README with local setup and deployment instructions.",
     ],
@@ -54,7 +55,7 @@ const defaultProjects = [
         key: "react-implementation",
         title: "React Implementation",
         dimension: "REACT_IMPLEMENTATION",
-        description: "Components are modular, typed, and avoid unnecessary state duplication.",
+        description: "Components are modular,and avoid unnecessary state duplication.",
         required: true,
       },
       {
@@ -85,6 +86,7 @@ const defaultProjects = [
     mode: "INDIVIDUAL" as const,
     status: "PUBLISHED" as const,
     isAiReviewPilot: false,
+    requiresAutomatedTests: true,
     requiresGitHubActionsEvidence: false,
     description:
       "FS-0 Core Milestone: Build a complete full-stack e-commerce application covering authentication, product catalog, cart, orders, database persistence, and tests.",
@@ -172,6 +174,7 @@ const defaultProjects = [
     mode: "INDIVIDUAL" as const,
     status: "PUBLISHED" as const,
     isAiReviewPilot: true,
+    requiresAutomatedTests: true,
     requiresGitHubActionsEvidence: true,
     description:
       "Build a full-stack task and workflow manager demonstrating clean API architecture, authentication, validation, error handling, and CI workflow checks.",
@@ -243,6 +246,7 @@ const defaultProjects = [
     mode: "INDIVIDUAL" as const,
     status: "PUBLISHED" as const,
     isAiReviewPilot: false,
+    requiresAutomatedTests: false,
     requiresGitHubActionsEvidence: true,
     description:
       "Early-Stage Startup Engineer Capstone: Identify a real-world problem, define target users and requirements, build an MVP with production engineering practices, deploy it, and iterate from feedback.",
@@ -250,13 +254,13 @@ const defaultProjects = [
       "Real engineering starts with problem discovery, not cloning tutorials. Identify an authentic user pain point and ship a reliable, secure, observable MVP.",
     learningObjectives: [
       "Define a concrete problem statement, target user persona, and scoped MVP.",
-      "Apply production practices: Docker, CI/CD, validation, structured logging, security headers, and async jobs/notifications where appropriate.",
+      "Apply production practices: Docker, CI, validation, structured logging, security headers, and async jobs/notifications where appropriate.",
       "Deploy a live MVP, gather real feedback, and iterate cleanly.",
     ],
     prerequisites: [
       "FS-0 Core Milestone Approved",
       "Production deployment & environment management",
-      "Docker & CI/CD fundamentals",
+      "Docker & CI fundamentals",
       "Security, validation, and logging fundamentals",
     ],
     functionalRequirements: [
@@ -266,7 +270,7 @@ const defaultProjects = [
       "Documented feedback or iteration log showing improvements made after initial MVP.",
     ],
     technicalRequirements: [
-      "Containerized or reproducible deployment setup (Docker / CI/CD pipeline).",
+      "Containerized or reproducible deployment setup (Docker / CI pipeline).",
       "Input validation, centralized error handling, structured logging, and security fundamentals.",
       "Clean API design and responsive user interface.",
     ],
@@ -295,7 +299,7 @@ const defaultProjects = [
       },
       {
         key: "deployment",
-        title: "Production Deployment & CI/CD",
+        title: "Production Deployment & CI",
         dimension: "DEPLOYMENT",
         description: "Includes reproducible build/Docker/CI setup and a working live deployment.",
         required: true,
@@ -438,6 +442,7 @@ async function main() {
         mode: item.mode,
         status: item.status,
         isAiReviewPilot: item.isAiReviewPilot,
+        requiresAutomatedTests: item.requiresAutomatedTests,
         requiresGitHubActionsEvidence: item.requiresGitHubActionsEvidence,
         createdById: admin.id,
       },

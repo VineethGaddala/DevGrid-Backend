@@ -57,6 +57,7 @@ const pathNodeRow = (
           mode: "INDIVIDUAL" as const,
           status: "PUBLISHED" as const,
           isAiReviewPilot: false,
+          requiresAutomatedTests: false,
           requiresGitHubActionsEvidence: false,
         }
       : null,

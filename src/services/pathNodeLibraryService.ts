@@ -20,6 +20,7 @@ export const pathNodesInclude = {
               status: true,
               roleId: true,
               isAiReviewPilot: true,
+              requiresAutomatedTests: true,
               requiresGitHubActionsEvidence: true,
             },
           },
