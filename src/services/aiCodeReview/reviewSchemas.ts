@@ -101,6 +101,11 @@ export interface ReviewGraphInput {
   liveUrl: string | null;
   studentNotes: string | null;
   previousDecisionNote: string | null;
+  authenticitySummary?: {
+    riskLevel: string;
+    riskScore: number;
+    flags: Array<{ code: string; severity: string; title: string; detail: string }>;
+  } | null;
   projectSpec: ProjectReviewSpec;
 }
 

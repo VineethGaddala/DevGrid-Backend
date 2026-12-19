@@ -213,6 +213,7 @@ Summarize concrete implementations, architectural patterns, tests, and any concr
             liveUrl: graphInput.liveUrl,
             studentNotes: graphInput.studentNotes,
             previousReviewerFeedback: graphInput.previousDecisionNote,
+            ...(graphInput.authenticitySummary ? { authenticitySignals: graphInput.authenticitySummary } : {}),
           },
           repositoryOverview: {
             totalReviewableFiles,

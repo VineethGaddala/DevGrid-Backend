@@ -7,6 +7,8 @@ import { processAssessmentGeneration } from "./assessmentGenerationService";
 import { GroqRequestError } from "./groqAssessmentService";
 import { AiReviewRequestError } from "./aiCodeReview/reviewGraph";
 import { processProjectAiReview } from "./aiCodeReview/projectAiReviewService";
+import { GitHubFetchError } from "./githubRepoService";
+import { processProjectAuthenticityCheck } from "./repoAuthenticity/projectAuthenticityService";
 
 export const createNotificationWithOutbox = async (db: DatabaseClient, input: NotificationInput) => {
   const notification = await db.notification.create({
@@ -156,6 +158,10 @@ const handleOutboxJob = async (type: string, payload: Prisma.JsonValue) => {
     await processProjectAiReview(parsed); 
     return;
   }
+  if (type === "PROJECT_AUTHENTICITY_CHECK") {
+    await processProjectAuthenticityCheck(parsed);
+    return;
+  }
   throw new Error(`Unsupported outbox job type: ${type}`);
 };
 
@@ -199,7 +205,8 @@ export const processOutboxBatch = async (batchSize = 20) => {
     } catch (error: unknown) {
       const retryableProviderError =
         (error instanceof GroqRequestError && error.retryable)
-        || (error instanceof AiReviewRequestError && error.retryable);
+        || (error instanceof AiReviewRequestError && error.retryable)
+        || (error instanceof GitHubFetchError && error.retryable);
       if (retryableProviderError) {
         const attempts = job.attempts + 1;
         const failed = attempts >= job.maxAttempts;
@@ -230,6 +237,18 @@ export const processOutboxBatch = async (batchSize = 20) => {
             });
           }
         }
+        if (failed && job.type === "PROJECT_AUTHENTICITY_CHECK") {
+          const parsed = parsePayload(job.payload);
+          if (typeof parsed.submissionId === "string") {
+            await prisma.projectSubmission.updateMany({
+              where: { id: parsed.submissionId, authenticityStatus: { in: ["QUEUED", "PROCESSING"] } },
+              data: {
+                authenticityStatus: "FAILED",
+                authenticityError: `Authenticity verification failed after ${job.maxAttempts} attempts: ${error.message.slice(0, 800)}`,
+              },
+            });
+          }
+        }
         continue;
       }
       const attempts = job.attempts + 1;
@@ -252,6 +271,18 @@ export const processOutboxBatch = async (batchSize = 20) => {
             data: {
               aiReviewStatus: "FAILED",
               aiReviewError: message.slice(0, 1000),
+            },
+          });
+        }
+      }
+      if (failed && job.type === "PROJECT_AUTHENTICITY_CHECK") {
+        const parsed = parsePayload(job.payload);
+        if (typeof parsed.submissionId === "string") {
+          await prisma.projectSubmission.updateMany({
+            where: { id: parsed.submissionId, authenticityStatus: { in: ["QUEUED", "PROCESSING"] } },
+            data: {
+              authenticityStatus: "FAILED",
+              authenticityError: message.slice(0, 1000),
             },
           });
         }

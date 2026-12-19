@@ -215,7 +215,10 @@ describe("projectProgressionService", () => {
       { where: { id: "np-fs0", status: "LOCKED" }, data: { status: "ACTIVE" } },
     ]);
     expect(projectUpdateManyCalls).toEqual([
-      { where: { id: "upp-fs0", status: "LOCKED" }, data: { status: "NOT_SUBMITTED" } },
+      {
+        where: { id: "upp-fs0", status: "LOCKED" },
+        data: { status: "NOT_SUBMITTED", unlockedAt: expect.any(Date) },
+      },
     ]);
     expect(synced.items.map((item) => ({ nodeId: item.nodeId, status: item.status }))).toEqual([
       { nodeId: "p-fs0", status: "NOT_SUBMITTED" },
@@ -310,7 +313,10 @@ describe("projectProgressionService", () => {
       { where: { id: "np-p1", status: "LOCKED" }, data: { status: "ACTIVE" } },
     ]);
     expect(projectUpdateCalls).toEqual([
-      { where: { id: "upp-1", status: "LOCKED" }, data: { status: "NOT_SUBMITTED" } },
+      {
+        where: { id: "upp-1", status: "LOCKED" },
+        data: { status: "NOT_SUBMITTED", unlockedAt: expect.any(Date) },
+      },
     ]);
   });
 

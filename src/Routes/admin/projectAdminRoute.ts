@@ -6,6 +6,7 @@ import {
   listProjects,
   listProjectSubmissions,
   retryProjectSubmissionAiReview,
+  retryProjectSubmissionAuthenticity,
   reviewProjectSubmission,
   updateProject,
 } from "../../Controller/admin/projectAdminController";
@@ -16,6 +17,7 @@ router.get("/", listProjects);
 router.post("/", createProject);
 router.get("/submissions", listProjectSubmissions);
 router.post("/submissions/:submissionId/ai-review/retry", retryProjectSubmissionAiReview);
+router.post("/submissions/:submissionId/authenticity/retry", retryProjectSubmissionAuthenticity);
 router.patch("/submissions/:submissionId/review", reviewProjectSubmission);
 router.get("/:id", getProjectById);
 router.put("/:id", updateProject);

@@ -38,6 +38,12 @@ model User {
 
   state UserState @default(NEW_USER)
 
+  githubId             String?   @unique
+  githubLogin          String?
+  githubAvatarUrl      String?
+  githubVerifiedEmails String[]  @default([])
+  githubConnectedAt    DateTime?
+
   studentProfile         StudentProfile?
   refreshTokens          RefreshToken[] // Relation to RefreshToken model
   userPaths              UserPath[]
@@ -55,6 +61,7 @@ model User {
 
   @@index([role])
   @@index([isActive])
+  @@index([githubLogin])
 }
 
 model StudentProfile {
@@ -545,6 +552,20 @@ enum AiReviewVerdict {
   INCOMPLETE
 }
 
+enum AuthenticityStatus {
+  NOT_CHECKED
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum AuthenticityRiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
 model Project {
   id                             String        @id @default(uuid())
   slug                           String        @unique
@@ -588,6 +609,7 @@ model UserProjectProgress {
   nodeId             String
   projectId          String
   status             UserProjectStatus @default(LOCKED)
+  unlockedAt         DateTime?
   latestSubmissionId String?           @unique
   approvedAt         DateTime?
   createdAt          DateTime          @default(now())
@@ -621,6 +643,12 @@ model ProjectSubmission {
   commitSha              String?
   repoVerificationStatus RepoVerificationStatus  @default(UNVERIFIED_UNAVAILABLE)
   repoMetadataJson       Json?
+  submittedGitHubLogin   String?
+  authenticityStatus     AuthenticityStatus      @default(NOT_CHECKED)
+  authenticityRiskLevel  AuthenticityRiskLevel?
+  authenticityReportJson Json?
+  authenticityError      String?                 @db.Text
+  authenticityCheckedAt  DateTime?
   aiReviewStatus         AiReviewStatus          @default(NOT_REQUIRED)
   aiReviewVerdict        AiReviewVerdict?
   aiReviewJson           Json?
@@ -647,6 +675,8 @@ model ProjectSubmission {
   @@index([userId, projectId, submittedAt])
   @@index([status, submittedAt])
   @@index([aiReviewStatus])
+  @@index([authenticityStatus])
+  @@index([authenticityRiskLevel])
   @@index([userPathId, nodeId])
   @@index([nodeId])
 }

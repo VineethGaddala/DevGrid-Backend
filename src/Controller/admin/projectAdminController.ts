@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
-import { AiReviewStatus, Prisma, ProjectStage, ProjectStatus, ProjectSubmissionStatus } from "../../generated/prisma/client";
+import { AiReviewStatus, AuthenticityRiskLevel, Prisma, ProjectStage, ProjectStatus, ProjectSubmissionStatus } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { enqueueProjectAiReview } from "../../services/aiCodeReview/projectAiReviewService";
+import { enqueueProjectAuthenticityCheck } from "../../services/repoAuthenticity/projectAuthenticityService";
 import { createNotificationWithOutbox } from "../../services/notificationService";
 import { getPeerContextByUserPathId, PeerUnavailableError, recordProgressPeerEffects } from "../../services/peerService";
 import { advanceProgressionAfterProjectApproval } from "../../services/projectProgressionService";
@@ -411,6 +412,7 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
   try {
     const status = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
     const aiReviewStatus = typeof req.query.aiReviewStatus === "string" ? req.query.aiReviewStatus.trim().toUpperCase() : "";
+    const authenticityRiskLevel = typeof req.query.authenticityRiskLevel === "string" ? req.query.authenticityRiskLevel.trim().toUpperCase() : "";
     const projectId = typeof req.query.projectId === "string" ? req.query.projectId.trim() : "";
     const pathId = typeof req.query.pathId === "string" ? req.query.pathId.trim() : "";
     const { page, limit } = pagination(req);
@@ -445,9 +447,15 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
       return sendError(res, 422, "Invalid AI review status filter.", "INVALID_AI_REVIEW_STATUS");
     }
 
+    const allowedRiskLevels = new Set<AuthenticityRiskLevel>(["LOW", "MEDIUM", "HIGH"]);
+    if (authenticityRiskLevel && !allowedRiskLevels.has(authenticityRiskLevel as AuthenticityRiskLevel)) {
+      return sendError(res, 422, "Invalid authenticity risk filter.", "INVALID_AUTHENTICITY_RISK_LEVEL");
+    }
+
     const where = {
       ...(status ? { status: status as ProjectSubmissionStatus } : {}),
       ...(aiReviewStatus ? { aiReviewStatus: aiReviewStatus as AiReviewStatus } : {}),
+      ...(authenticityRiskLevel ? { authenticityRiskLevel: authenticityRiskLevel as AuthenticityRiskLevel } : {}),
       ...(projectId ? { projectId } : {}),
       ...(pathId ? { userPath: { pathId } } : {}),
     };
@@ -499,6 +507,12 @@ export const listProjectSubmissions = async (req: Request, res: Response) => {
         branchName: item.branchName,
         commitSha: item.commitSha,
         repoVerificationStatus: item.repoVerificationStatus,
+        submittedGitHubLogin: item.submittedGitHubLogin,
+        authenticityStatus: item.authenticityStatus,
+        authenticityRiskLevel: item.authenticityRiskLevel,
+        authenticityReportJson: item.authenticityReportJson,
+        authenticityError: item.authenticityError,
+        authenticityCheckedAt: item.authenticityCheckedAt,
         aiReviewStatus: item.aiReviewStatus,
         aiReviewVerdict: item.aiReviewVerdict,
         aiReviewJson: item.aiReviewJson,
@@ -600,6 +614,79 @@ export const retryProjectSubmissionAiReview = async (req: Request, res: Response
     }
     console.error("Failed to queue AI review retry:", error);
     return sendError(res, 500, "Could not queue AI code review.", "AI_REVIEW_QUEUE_FAILED");
+  }
+};
+
+export const retryProjectSubmissionAuthenticity = async (req: Request, res: Response) => {
+  const adminId = req.user?.sub;
+  if (!adminId) return sendError(res, 401, "Authentication required.", "UNAUTHENTICATED");
+  const submissionId = typeof req.params.submissionId === "string" ? req.params.submissionId.trim() : "";
+  if (!isValidUuid(submissionId)) return sendError(res, 400, "Valid Submission ID is required.", "INVALID_SUBMISSION_ID");
+
+  try {
+    const queued = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT upp."id"
+        FROM "UserProjectProgress" upp
+        INNER JOIN "ProjectSubmission" ps ON ps."progressId" = upp."id"
+        WHERE ps."id" = ${submissionId}
+        FOR UPDATE OF upp
+      `;
+
+      const submission = await tx.projectSubmission.findUnique({
+        where: { id: submissionId },
+        include: {
+          progress: { select: { latestSubmissionId: true, status: true } },
+        },
+      });
+      if (!submission) {
+        throw new ReviewStateError(404, "Submission not found.", "SUBMISSION_NOT_FOUND");
+      }
+      if (submission.progress.latestSubmissionId !== submission.id) {
+        throw new ReviewStateError(409, "Only the latest submission version can run authenticity verification.", "STALE_SUBMISSION");
+      }
+      if (submission.status === "APPROVED" || submission.progress.status === "APPROVED") {
+        throw new ReviewStateError(409, "Approved submissions cannot trigger authenticity verification.", "SUBMISSION_ALREADY_APPROVED");
+      }
+      if (submission.repoVerificationStatus !== "VERIFIED" || !submission.commitSha) {
+        throw new ReviewStateError(
+          422,
+          "Only submissions that passed Git verification with a valid commit SHA can run authenticity verification.",
+          "GIT_VERIFICATION_REQUIRED",
+        );
+      }
+      if (submission.authenticityStatus === "QUEUED" || submission.authenticityStatus === "PROCESSING") {
+        throw new ReviewStateError(
+          409,
+          "Authenticity verification is already queued or in progress for this submission.",
+          "AUTHENTICITY_CHECK_ALREADY_ACTIVE",
+        );
+      }
+
+      await tx.projectSubmission.update({
+        where: { id: submission.id },
+        data: {
+          authenticityStatus: "QUEUED",
+          authenticityError: null,
+        },
+      });
+
+      await enqueueProjectAuthenticityCheck(tx, {
+        submissionId: submission.id,
+        projectId: submission.projectId,
+        commitSha: submission.commitSha,
+      });
+
+      return { submissionId: submission.id, authenticityStatus: "QUEUED" as const };
+    });
+
+    return res.status(202).json(queued);
+  } catch (error) {
+    if (error instanceof ReviewStateError) {
+      return sendError(res, error.status, error.message, error.code, error.details);
+    }
+    console.error("Failed to queue authenticity check retry:", error);
+    return sendError(res, 500, "Could not queue authenticity verification.", "AUTHENTICITY_QUEUE_FAILED");
   }
 };
 

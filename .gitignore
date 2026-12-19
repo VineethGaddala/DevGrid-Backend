@@ -12,3 +12,6 @@ dist/
 
 # Vitest reports and artifacts
 .vitest/
+
+src/services/services.txtd
+src/scripts/

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   fetchGitHubActionsEvidence,
+  fetchGitHubCommitDetail,
+  fetchGitHubCompare,
   fetchGitHubRawFile,
+  fetchGitHubRepoCommits,
+  fetchGitHubRepoDetail,
   fetchGitHubRepoTree,
   GitHubFetchError,
   GitHubRepoValidationError,
@@ -169,5 +173,76 @@ describe("githubRepoService", () => {
     expect(actions.checked).toBe(true);
     expect(actions.hasSuccessfulRun).toBe(true);
     expect(actions.runs[0]?.name).toBe("CI");
+  });
+
+  it("fetches repo fork metadata, bounded commits, commit stats, and fork comparison", async () => {
+    const sha = "e".repeat(40);
+    const mockHttp: GitHubHttpClient = {
+      get: async <T = unknown>(url: string): Promise<{ data: T }> => {
+        if (url.includes("/compare/")) {
+          return { data: { status: "identical", ahead_by: 0, behind_by: 3, total_commits: 0 } as T };
+        }
+        if (url.includes("/commits?")) {
+          return {
+            data: [
+              {
+                sha,
+                author: { login: "octocat" },
+                committer: { login: "octocat" },
+                commit: {
+                  message: "Initial commit",
+                  author: { name: "Octocat", email: "octocat@github.com", date: "2026-12-18T00:00:00Z" },
+                  committer: { name: "Octocat", email: "octocat@github.com", date: "2026-12-18T00:00:00Z" },
+                },
+                parents: [],
+              },
+            ] as T,
+          };
+        }
+        if (url.endsWith(`/commits/${sha}`)) {
+          return {
+            data: {
+              sha,
+              stats: { additions: 1200, deletions: 10, total: 1210 },
+              files: [{}, {}, {}],
+            } as T,
+          };
+        }
+        return {
+          data: {
+            private: false,
+            default_branch: "main",
+            fork: true,
+            created_at: "2026-12-01T00:00:00Z",
+            pushed_at: "2026-12-18T00:00:00Z",
+            html_url: "https://github.com/octocat/forked-app",
+            owner: { login: "octocat", id: 42 },
+            parent: { full_name: "upstream/app", default_branch: "main" },
+          } as T,
+        };
+      },
+    };
+
+    const detail = await fetchGitHubRepoDetail("octocat", "forked-app", mockHttp);
+    expect(detail.isFork).toBe(true);
+    expect(detail.parentFullName).toBe("upstream/app");
+    expect(detail.createdAt).toBe("2026-12-01T00:00:00Z");
+
+    const commits = await fetchGitHubRepoCommits("octocat", "forked-app", sha, 30, mockHttp);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.authorLogin).toBe("octocat");
+
+    const commitDetail = await fetchGitHubCommitDetail("octocat", "forked-app", sha, mockHttp);
+    expect(commitDetail).toEqual({
+      sha,
+      additions: 1200,
+      deletions: 10,
+      totalChanges: 1210,
+      filesChanged: 3,
+    });
+
+    const compare = await fetchGitHubCompare("octocat", "forked-app", "upstream:main", "octocat:main", mockHttp);
+    expect(compare?.aheadBy).toBe(0);
+    expect(compare?.behindBy).toBe(3);
   });
 });

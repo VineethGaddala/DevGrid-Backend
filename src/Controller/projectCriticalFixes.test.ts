@@ -15,9 +15,11 @@ const {
   broadcastToUserMock,
   syncSharedPathNodesMock,
   enqueueProjectAiReviewMock,
+  enqueueProjectAuthenticityCheckMock,
 } = vi.hoisted(() => ({
   prismaMock: {
     $transaction: vi.fn(),
+    user: { findUnique: vi.fn() },
     userPath: { findFirst: vi.fn() },
     path: { findUnique: vi.fn() },
     project: { findMany: vi.fn(), count: vi.fn() },
@@ -36,6 +38,7 @@ const {
   broadcastToUserMock: vi.fn(),
   syncSharedPathNodesMock: vi.fn(),
   enqueueProjectAiReviewMock: vi.fn(),
+  enqueueProjectAuthenticityCheckMock: vi.fn(),
 }));
 
 vi.mock("../lib/prisma", () => ({
@@ -58,6 +61,15 @@ vi.mock("../services/githubRepoService", () => ({
     code = "INVALID_GITHUB_REPO";
     details = {};
   },
+  parsePublicGitHubRepoUrl: (rawUrl: string) => {
+    const parsed = new URL(rawUrl.trim());
+    const [owner, repo] = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
+    return {
+      owner: owner!,
+      repo: repo!,
+      canonicalUrl: `https://github.com/${owner}/${repo}`,
+    };
+  },
   verifyAndFetchGitHubRepoSnapshot: verifyRepoMock,
 }));
 
@@ -67,6 +79,10 @@ vi.mock("../services/notificationService", () => ({
 
 vi.mock("../services/aiCodeReview/projectAiReviewService", () => ({
   enqueueProjectAiReview: enqueueProjectAiReviewMock,
+}));
+
+vi.mock("../services/repoAuthenticity/projectAuthenticityService", () => ({
+  enqueueProjectAuthenticityCheck: enqueueProjectAuthenticityCheckMock,
 }));
 
 vi.mock("../services/peerService", () => ({
@@ -109,6 +125,7 @@ import {
   listProjects,
   listProjectSubmissions,
   retryProjectSubmissionAiReview,
+  retryProjectSubmissionAuthenticity,
   reviewProjectSubmission,
 } from "./admin/projectAdminController";
 import { getProjectDetail, submitProject } from "./projectController";
@@ -143,6 +160,11 @@ const createMockResponse = () => {
 describe("critical and medium severity fixes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.user.findUnique.mockResolvedValue({
+      githubId: "999",
+      githubLogin: "octocat",
+      githubAvatarUrl: null,
+    });
   });
 
   it("reviewProjectSubmission resolves peer context from submission.userPathId and broadcasts to that role", async () => {
@@ -821,6 +843,98 @@ describe("critical and medium severity fixes", () => {
     expect(validRes.statusCode).toBe(202);
     expect(validRes.body).toEqual({ submissionId: UUID_1, aiReviewStatus: "QUEUED" });
     expect(enqueueProjectAiReviewMock).toHaveBeenCalledWith(txValid, {
+      submissionId: UUID_1,
+      projectId: UUID_2,
+      commitSha: sha,
+    });
+  });
+
+  it("submitProject blocks unlinked GitHub accounts and repoOwner mismatches", async () => {
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+    loadOrSyncUserPathProgressMock.mockResolvedValue({
+      items: [
+        {
+          nodeId: UUID_2,
+          progressId: "prog-1",
+          status: "NOT_SUBMITTED",
+          latestSubmission: null,
+          project: { id: UUID_3, isAiReviewPilot: false },
+        },
+      ],
+    });
+
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      githubId: null,
+      githubLogin: null,
+    });
+    const unlinkedRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/octocat/repo" },
+      } as unknown as Request,
+      unlinkedRes,
+    );
+    expect(unlinkedRes.statusCode).toBe(422);
+    expect(unlinkedRes.body.code).toBe("GITHUB_ACCOUNT_REQUIRED");
+    expect(verifyRepoMock).not.toHaveBeenCalled();
+
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      githubId: "999",
+      githubLogin: "alice-dev",
+    });
+    const mismatchRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/someone-else/repo" },
+      } as unknown as Request,
+      mismatchRes,
+    );
+    expect(mismatchRes.statusCode).toBe(422);
+    expect(mismatchRes.body.code).toBe("REPO_OWNER_MISMATCH");
+    expect(verifyRepoMock).not.toHaveBeenCalled();
+  });
+
+  it("retryProjectSubmissionAuthenticity validates state and queues authenticity check", async () => {
+    const badFilterRes = createMockResponse();
+    await listProjectSubmissions(
+      { query: { authenticityRiskLevel: "EXTREME" } } as unknown as Request,
+      badFilterRes,
+    );
+    expect(badFilterRes.statusCode).toBe(422);
+    expect(badFilterRes.body.code).toBe("INVALID_AUTHENTICITY_RISK_LEVEL");
+
+    const sha = "d".repeat(40);
+    const txValid = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: UUID_1,
+          projectId: UUID_2,
+          status: "SUBMITTED",
+          repoVerificationStatus: "VERIFIED",
+          commitSha: sha,
+          authenticityStatus: "COMPLETED",
+          progress: { latestSubmissionId: UUID_1, status: "SUBMITTED" },
+        }),
+        update: vi.fn().mockResolvedValue({ id: UUID_1, authenticityStatus: "QUEUED" }),
+      },
+    };
+    prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof txValid) => Promise<unknown>) => cb(txValid));
+    const validRes = createMockResponse();
+    await retryProjectSubmissionAuthenticity(
+      { user: { sub: "admin-1" }, params: { submissionId: UUID_1 } } as unknown as Request,
+      validRes,
+    );
+    expect(validRes.statusCode).toBe(202);
+    expect(validRes.body).toEqual({ submissionId: UUID_1, authenticityStatus: "QUEUED" });
+    expect(enqueueProjectAuthenticityCheckMock).toHaveBeenCalledWith(txValid, {
       submissionId: UUID_1,
       projectId: UUID_2,
       commitSha: sha,

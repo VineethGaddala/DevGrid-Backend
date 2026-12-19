@@ -16,6 +16,10 @@ export const getMyProfile = async (req: Request, res: Response) => {
         role: true,
         state: true,
         createdAt: true,
+        githubId: true,
+        githubLogin: true,
+        githubAvatarUrl: true,
+        githubConnectedAt: true,
         studentProfile: {
           select: {
             firstName: true,
@@ -123,6 +127,13 @@ export const getMyProfile = async (req: Request, res: Response) => {
         branch: user.studentProfile?.branch ?? null,
         graduationYear: user.studentProfile?.graduationYear ?? null,
         bio: user.studentProfile?.bio ?? null,
+      },
+      github: {
+        connected: Boolean(user.githubId && user.githubLogin),
+        id: user.githubId ?? null,
+        login: user.githubLogin ?? null,
+        avatarUrl: user.githubAvatarUrl ?? null,
+        connectedAt: user.githubConnectedAt ?? null,
       },
       learning: activePath && progress
         ? {

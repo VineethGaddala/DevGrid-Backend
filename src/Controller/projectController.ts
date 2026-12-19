@@ -1,11 +1,13 @@
 import { Request, Response } from "express";
-import { AiReviewStatus, Prisma } from "../generated/prisma/client";
+import { AiReviewStatus, AuthenticityStatus, Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/prisma";
 import { enqueueProjectAiReview } from "../services/aiCodeReview/projectAiReviewService";
+import { enqueueProjectAuthenticityCheck } from "../services/repoAuthenticity/projectAuthenticityService";
 import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import {
   GitHubRepoValidationError,
+  parsePublicGitHubRepoUrl,
   verifyAndFetchGitHubRepoSnapshot,
 } from "../services/githubRepoService";
 import {
@@ -154,7 +156,7 @@ export const getProjectDetail = async (req: Request, res: Response) => {
       return sendError(res, 404, "Project is not available on your active learning path.", "PROJECT_NOT_FOUND");
     }
 
-    const [project, submissions] = await Promise.all([
+    const [project, submissions, currentUser] = await Promise.all([
       prisma.project.findUniqueOrThrow({ where: { id: projectId } }),
       prisma.projectSubmission.findMany({
         where: { progressId: entry.progressId, userId },
@@ -169,6 +171,9 @@ export const getProjectDetail = async (req: Request, res: Response) => {
           commitSha: true,
           repoVerificationStatus: true,
           repoMetadataJson: true,
+          submittedGitHubLogin: true,
+          authenticityStatus: true,
+          authenticityRiskLevel: true,
           liveUrl: true,
           notes: true,
           status: true,
@@ -177,12 +182,26 @@ export const getProjectDetail = async (req: Request, res: Response) => {
           reviewedAt: true,
         },
       }),
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          githubId: true,
+          githubLogin: true,
+          githubAvatarUrl: true,
+        },
+      }),
     ]);
 
     return res.json({
       path: {
         id: userPath.path.id,
         title: userPath.path.title,
+      },
+      github: {
+        connected: Boolean(currentUser?.githubId && currentUser?.githubLogin),
+        login: currentUser?.githubLogin ?? null,
+        avatarUrl: currentUser?.githubAvatarUrl ?? null,
+        requireOAuthForSubmission: process.env.REQUIRE_GITHUB_OAUTH_FOR_SUBMISSION !== "false",
       },
       project: serializeProjectSpec(project),
       association: {
@@ -279,7 +298,40 @@ export const submitProject = async (req: Request, res: Response) => {
     }
 
     const liveUrl = validateOptionalLiveUrl(req.body?.liveUrl);
-    const repoSnapshot = await verifyAndFetchGitHubRepoSnapshot(req.body?.repositoryUrl);
+    const parsedRepo = parsePublicGitHubRepoUrl(req.body?.repositoryUrl);
+
+    const submitter = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { githubId: true, githubLogin: true },
+    });
+    const requireGitHubOAuth = process.env.REQUIRE_GITHUB_OAUTH_FOR_SUBMISSION !== "false";
+
+    if (requireGitHubOAuth && (!submitter?.githubId || !submitter?.githubLogin)) {
+      return sendError(
+        res,
+        422,
+        "Connect your GitHub account via OAuth before submitting a project repository.",
+        "GITHUB_ACCOUNT_REQUIRED",
+      );
+    }
+
+    if (
+      submitter?.githubLogin
+      && parsedRepo.owner.toLowerCase() !== submitter.githubLogin.toLowerCase()
+    ) {
+      return sendError(
+        res,
+        422,
+        `Repository owner @${parsedRepo.owner} does not match your connected GitHub account @${submitter.githubLogin}.`,
+        "REPO_OWNER_MISMATCH",
+        {
+          expectedOwner: submitter.githubLogin,
+          receivedOwner: parsedRepo.owner,
+        },
+      );
+    }
+
+    const repoSnapshot = await verifyAndFetchGitHubRepoSnapshot(parsedRepo.canonicalUrl);
 
     const created = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "UserProjectProgress" WHERE "id" = ${entry.progressId} FOR UPDATE`;
@@ -343,6 +395,10 @@ export const submitProject = async (req: Request, res: Response) => {
         : repoSnapshot.verificationStatus !== "VERIFIED" || !repoSnapshot.commitSha
           ? "SKIPPED_UNVERIFIED"
           : "QUEUED";
+      const authenticityStatus: AuthenticityStatus =
+        repoSnapshot.verificationStatus === "VERIFIED" && repoSnapshot.commitSha
+          ? "QUEUED"
+          : "NOT_CHECKED";
 
       const submission = await tx.projectSubmission.create({
         data: {
@@ -359,6 +415,8 @@ export const submitProject = async (req: Request, res: Response) => {
           commitSha: repoSnapshot.commitSha,
           repoVerificationStatus: repoSnapshot.verificationStatus,
           repoMetadataJson: inputJson(repoSnapshot.metadata),
+          submittedGitHubLogin: submitter?.githubLogin ?? null,
+          authenticityStatus,
           aiReviewStatus,
           liveUrl,
           notes: notes || null,
@@ -379,6 +437,9 @@ export const submitProject = async (req: Request, res: Response) => {
           commitSha: true,
           repoVerificationStatus: true,
           repoMetadataJson: true,
+          submittedGitHubLogin: true,
+          authenticityStatus: true,
+          authenticityRiskLevel: true,
           liveUrl: true,
           notes: true,
           status: true,
@@ -397,6 +458,14 @@ export const submitProject = async (req: Request, res: Response) => {
           latestSubmissionId: submission.id,
         },
       });
+
+      if (authenticityStatus === "QUEUED" && repoSnapshot.commitSha) {
+        await enqueueProjectAuthenticityCheck(tx, {
+          submissionId: submission.id,
+          projectId,
+          commitSha: repoSnapshot.commitSha,
+        });
+      }
 
       if (aiReviewStatus === "QUEUED" && repoSnapshot.commitSha) {
         await enqueueProjectAiReview(tx, {

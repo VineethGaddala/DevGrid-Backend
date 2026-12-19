@@ -264,7 +264,7 @@ export const syncProjectProgress = async (
     if (!projectProg || projectProg.status !== "LOCKED") continue;
     const updated = await tx.userProjectProgress.updateMany({
       where: { id: projectProg.id, status: "LOCKED" },
-      data: { status: "NOT_SUBMITTED" },
+      data: { status: "NOT_SUBMITTED", unlockedAt: new Date() },
     });
     if (updated.count > 0) {
       projectProg.status = "NOT_SUBMITTED";

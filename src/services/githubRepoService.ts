@@ -35,6 +35,47 @@ export interface GitHubRepoSnapshot {
   metadata: Record<string, unknown>;
 }
 
+export interface GitHubRepoDetail {
+  ownerLogin: string;
+  ownerId: string | null;
+  defaultBranch: string;
+  isPrivate: boolean;
+  isFork: boolean;
+  parentFullName: string | null;
+  parentDefaultBranch: string | null;
+  createdAt: string | null;
+  pushedAt: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubCommitSummary {
+  sha: string;
+  authorLogin: string | null;
+  authorName: string | null;
+  authorEmail: string | null;
+  authorDate: string | null;
+  committerLogin: string | null;
+  committerEmail: string | null;
+  committerDate: string | null;
+  message: string;
+  parentCount: number;
+}
+
+export interface GitHubCommitDetail {
+  sha: string;
+  additions: number;
+  deletions: number;
+  totalChanges: number;
+  filesChanged: number;
+}
+
+export interface GitHubCompareResult {
+  status: string | null;
+  aheadBy: number;
+  behindBy: number;
+  totalCommits: number;
+}
+
 const OWNER_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 const REPO_PATTERN = /^[a-zA-Z0-9._-]{1,100}$/;
 
@@ -184,6 +225,10 @@ export const verifyAndFetchGitHubRepoSnapshot = async (
       description?: string | null;
       language?: string | null;
       pushed_at?: string | null;
+      created_at?: string | null;
+      fork?: boolean;
+      owner?: { login?: string; id?: number | string } | null;
+      parent?: { full_name?: string; default_branch?: string } | null;
     }>(repoEndpoint, requestConfig);
 
     const repoData = repoResponse.data;
@@ -222,6 +267,12 @@ export const verifyAndFetchGitHubRepoSnapshot = async (
         description: repoData.description ?? null,
         language: repoData.language ?? null,
         pushedAt: repoData.pushed_at ?? null,
+        createdAt: repoData.created_at ?? null,
+        isFork: Boolean(repoData.fork),
+        parentFullName: typeof repoData.parent?.full_name === "string" ? repoData.parent.full_name : null,
+        parentDefaultBranch: typeof repoData.parent?.default_branch === "string" ? repoData.parent.default_branch : null,
+        ownerLogin: typeof repoData.owner?.login === "string" ? repoData.owner.login : parsed.owner,
+        ownerId: repoData.owner?.id !== undefined && repoData.owner?.id !== null ? String(repoData.owner.id) : null,
       },
     };
   } catch (error: unknown) {
@@ -490,5 +541,205 @@ export const fetchGitHubRawFile = async (
       truncated: false,
       skippedReason: status ? `http_${status}` : "fetch_failed",
     };
+  }
+};
+
+const assertSafeOwnerRepo = (owner: string, repo: string) => {
+  if (!OWNER_PATTERN.test(owner) || !REPO_PATTERN.test(repo) || repo === "." || repo === "..") {
+    throw new GitHubFetchError("Invalid GitHub repository owner or name.", false, 422);
+  }
+};
+
+export const fetchGitHubRepoDetail = async (
+  owner: string,
+  repo: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubRepoDetail> => {
+  assertSafeOwnerRepo(owner, repo);
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  try {
+    const response = await httpClient.get<{
+      private?: boolean;
+      default_branch?: string;
+      fork?: boolean;
+      created_at?: string | null;
+      pushed_at?: string | null;
+      html_url?: string;
+      owner?: { login?: string; id?: number | string } | null;
+      parent?: { full_name?: string; default_branch?: string } | null;
+    }>(endpoint, {
+      headers: githubHeaders(),
+      timeout: 6_000,
+      maxRedirects: 0,
+      maxContentLength: 512 * 1024,
+    });
+
+    const data = response.data;
+    if (!data || typeof data !== "object" || data.private === true) {
+      throw new GitHubFetchError("Repository is private or unavailable.", false, 422);
+    }
+
+    return {
+      ownerLogin: typeof data.owner?.login === "string" && data.owner.login.trim() ? data.owner.login.trim() : owner,
+      ownerId: data.owner?.id !== undefined && data.owner?.id !== null ? String(data.owner.id) : null,
+      defaultBranch: typeof data.default_branch === "string" && data.default_branch.trim() ? data.default_branch.trim() : "main",
+      isPrivate: Boolean(data.private),
+      isFork: Boolean(data.fork),
+      parentFullName: typeof data.parent?.full_name === "string" ? data.parent.full_name : null,
+      parentDefaultBranch: typeof data.parent?.default_branch === "string" ? data.parent.default_branch : null,
+      createdAt: typeof data.created_at === "string" ? data.created_at : null,
+      pushedAt: typeof data.pushed_at === "string" ? data.pushed_at : null,
+      htmlUrl: typeof data.html_url === "string" ? data.html_url : `https://github.com/${owner}/${repo}`,
+    };
+  } catch (error: unknown) {
+    if (error instanceof GitHubFetchError) throw error;
+    const { status, retryAfterMs } = extractAxiosStatus(error);
+    if (status === 404) {
+      throw new GitHubFetchError("Repository was not found or became private on GitHub.", false, 404);
+    }
+    const retryable = !status || status === 403 || status === 408 || status === 429 || status >= 500;
+    throw new GitHubFetchError(
+      `Failed to fetch GitHub repository metadata${status ? ` (HTTP ${status})` : ""}.`,
+      retryable,
+      status,
+      retryAfterMs,
+    );
+  }
+};
+
+export const fetchGitHubRepoCommits = async (
+  owner: string,
+  repo: string,
+  ref: string,
+  perPage = 30,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubCommitSummary[]> => {
+  assertSafeOwnerRepo(owner, repo);
+  const clampedPerPage = Math.max(1, Math.min(30, Math.trunc(perPage)));
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(ref)}&per_page=${clampedPerPage}`;
+
+  try {
+    const response = await httpClient.get<
+      Array<{
+        sha?: string;
+        author?: { login?: string } | null;
+        committer?: { login?: string } | null;
+        commit?: {
+          message?: string;
+          author?: { name?: string; email?: string; date?: string } | null;
+          committer?: { name?: string; email?: string; date?: string } | null;
+        } | null;
+        parents?: Array<unknown>;
+      }>
+    >(endpoint, {
+      headers: githubHeaders(),
+      timeout: 8_000,
+      maxRedirects: 0,
+      maxContentLength: 1024 * 1024,
+    });
+
+    if (!Array.isArray(response.data)) return [];
+    return response.data
+      .filter((item): item is NonNullable<typeof item> & { sha: string } => typeof item?.sha === "string" && COMMIT_SHA_PATTERN.test(item.sha))
+      .map((item) => ({
+        sha: item.sha,
+        authorLogin: typeof item.author?.login === "string" ? item.author.login : null,
+        authorName: typeof item.commit?.author?.name === "string" ? item.commit.author.name : null,
+        authorEmail: typeof item.commit?.author?.email === "string" ? item.commit.author.email : null,
+        authorDate: typeof item.commit?.author?.date === "string" ? item.commit.author.date : null,
+        committerLogin: typeof item.committer?.login === "string" ? item.committer.login : null,
+        committerEmail: typeof item.commit?.committer?.email === "string" ? item.commit.committer.email : null,
+        committerDate: typeof item.commit?.committer?.date === "string" ? item.commit.committer.date : null,
+        message: typeof item.commit?.message === "string" ? item.commit.message : "",
+        parentCount: Array.isArray(item.parents) ? item.parents.length : 0,
+      }));
+  } catch (error: unknown) {
+    const { status, retryAfterMs } = extractAxiosStatus(error);
+    if (status === 409) return [];
+    if (status === 404) {
+      throw new GitHubFetchError("Commit history not found on GitHub.", false, 404);
+    }
+    const retryable = !status || status === 403 || status === 408 || status === 429 || status >= 500;
+    throw new GitHubFetchError(
+      `Failed to fetch commit history from GitHub${status ? ` (HTTP ${status})` : ""}.`,
+      retryable,
+      status,
+      retryAfterMs,
+    );
+  }
+};
+
+export const fetchGitHubCommitDetail = async (
+  owner: string,
+  repo: string,
+  commitSha: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubCommitDetail | null> => {
+  assertSafeRepoCoordinates(owner, repo, commitSha);
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${commitSha}`;
+
+  try {
+    const response = await httpClient.get<{
+      sha?: string;
+      stats?: { additions?: number; deletions?: number; total?: number } | null;
+      files?: Array<unknown>;
+    }>(endpoint, {
+      headers: githubHeaders(),
+      timeout: 7_000,
+      maxRedirects: 0,
+      maxContentLength: 2 * 1024 * 1024,
+    });
+
+    const stats = response.data?.stats;
+    const additions = typeof stats?.additions === "number" && Number.isFinite(stats.additions) ? stats.additions : 0;
+    const deletions = typeof stats?.deletions === "number" && Number.isFinite(stats.deletions) ? stats.deletions : 0;
+    const totalChanges = typeof stats?.total === "number" && Number.isFinite(stats.total) ? stats.total : additions + deletions;
+    const filesChanged = Array.isArray(response.data?.files) ? response.data.files.length : 0;
+
+    return {
+      sha: typeof response.data?.sha === "string" ? response.data.sha : commitSha,
+      additions,
+      deletions,
+      totalChanges,
+      filesChanged,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const fetchGitHubCompare = async (
+  owner: string,
+  repo: string,
+  baseRef: string,
+  headRef: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubCompareResult | null> => {
+  assertSafeOwnerRepo(owner, repo);
+  const safeBase = encodeURIComponent(baseRef);
+  const safeHead = encodeURIComponent(headRef);
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${safeBase}...${safeHead}`;
+
+  try {
+    const response = await httpClient.get<{
+      status?: string;
+      ahead_by?: number;
+      behind_by?: number;
+      total_commits?: number;
+    }>(endpoint, {
+      headers: githubHeaders(),
+      timeout: 7_000,
+      maxRedirects: 0,
+      maxContentLength: 1024 * 1024,
+    });
+
+    return {
+      status: typeof response.data?.status === "string" ? response.data.status : null,
+      aheadBy: typeof response.data?.ahead_by === "number" ? response.data.ahead_by : 0,
+      behindBy: typeof response.data?.behind_by === "number" ? response.data.behind_by : 0,
+      totalCommits: typeof response.data?.total_commits === "number" ? response.data.total_commits : 0,
+    };
+  } catch {
+    return null;
   }
 };

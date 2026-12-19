@@ -8,6 +8,7 @@ import {
   type ReviewGraphDependencies,
 } from "./reviewGraph";
 import type { AiCodeReviewReport } from "./reviewSchemas";
+import { AuthenticityReportSchema } from "../repoAuthenticity/authenticitySchemas";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 
@@ -116,6 +117,20 @@ export const processProjectAiReview = async (
     previousDecisionNote = previous?.decisionNote ?? null;
   }
 
+  const parsedAuthenticity = AuthenticityReportSchema.safeParse(submission.authenticityReportJson);
+  const authenticitySummary = parsedAuthenticity.success
+    ? {
+        riskLevel: parsedAuthenticity.data.riskLevel,
+        riskScore: parsedAuthenticity.data.riskScore,
+        flags: parsedAuthenticity.data.flags.map((f) => ({
+          code: f.code,
+          severity: f.severity,
+          title: f.title,
+          detail: f.detail,
+        })),
+      }
+    : null;
+
   try {
     const report = await runGraph(
       {
@@ -128,6 +143,7 @@ export const processProjectAiReview = async (
         liveUrl: submission.liveUrl,
         studentNotes: submission.notes,
         previousDecisionNote,
+        authenticitySummary,
         projectSpec: {
           id: submission.project.id,
           title: submission.project.title,
