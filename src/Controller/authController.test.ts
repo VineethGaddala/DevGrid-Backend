@@ -13,8 +13,9 @@ const { prismaMock } = vi.hoisted(() => ({
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
 
-import { refreshToken } from './authController';
-import { generateRefreshToken } from '../utils/tokenUtils';
+import { logout, refreshToken } from './authController';
+import { verifyAccessToken } from '../middlewares/authMiddleware';
+import { allowNewSessionAfterRevocation, generateAccessToken, generateRefreshToken } from '../utils/tokenUtils';
 
 const createMockResponse = () => {
   const cookiesSet: Array<{ name: string; value: string; options: Record<string, unknown> }> = [];
@@ -158,5 +159,72 @@ describe('authController refreshToken', () => {
     expect(res.body.code).toBe('UNAUTHENTICATED');
     expect(prismaMock.refreshToken.findUnique).not.toHaveBeenCalled();
     expect(res.cookiesSet.some((c) => c.name === 'jid' && c.value === '')).toBe(true);
+  });
+
+  it('immediately rejects access tokens for logged-out sessions', async () => {
+    const user = { id: 'user-logout', role: 'STUDENT' as const, state: 'ONBOARDING_COMPLETED' as const, studentProfile: null };
+    const sid = 'sid-logout-1';
+    const accessToken = generateAccessToken(user, sid);
+    const refresh = generateRefreshToken({ id: user.id }, sid);
+
+    prismaMock.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+    const req = {
+      cookies: { jid: refresh },
+      headers: { cookie: `jid=${encodeURIComponent(refresh)}` },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await logout(req, res);
+    expect(res.statusCode).toBe(200);
+
+    const next = vi.fn();
+    const apiRes = createMockResponse();
+    verifyAccessToken({ headers: { authorization: `Bearer ${accessToken}` } } as unknown as Request, apiRes, next);
+    expect(apiRes.statusCode).toBe(401);
+    expect(apiRes.body.code).toBe('SESSION_REVOKED');
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('immediately revokes existing user access tokens on compromised token reuse while allowing a new login', async () => {
+    const user = { id: 'user-compromised', role: 'STUDENT' as const, state: 'ONBOARDING_COMPLETED' as const, isActive: true, studentProfile: null };
+    const compromisedSid = 'sid-compromised-old';
+    const activeSid = 'sid-active-before-breach';
+    const reusedRefresh = generateRefreshToken({ id: user.id }, compromisedSid);
+    const activeAccessBeforeBreach = generateAccessToken(user, activeSid);
+
+    prismaMock.user.findUnique.mockResolvedValue(user);
+    prismaMock.refreshToken.findUnique.mockResolvedValue({
+      id: compromisedSid,
+      userId: user.id,
+      hashedToken: 'hash',
+      revoked: true,
+      updatedAt: new Date(Date.now() - 60_000),
+    });
+    prismaMock.refreshToken.updateMany.mockResolvedValue({ count: 2 });
+
+    const req = {
+      cookies: { jid: reusedRefresh },
+      headers: { cookie: `jid=${encodeURIComponent(reusedRefresh)}` },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await refreshToken(req, res);
+    expect(res.statusCode).toBe(401);
+    expect(res.body.code).toBe('TOKEN_COMPROMISED');
+
+    const blockedNext = vi.fn();
+    const blockedRes = createMockResponse();
+    verifyAccessToken({ headers: { authorization: `Bearer ${activeAccessBeforeBreach}` } } as unknown as Request, blockedRes, blockedNext);
+    expect(blockedRes.statusCode).toBe(401);
+    expect(blockedRes.body.code).toBe('SESSION_REVOKED');
+    expect(blockedNext).not.toHaveBeenCalled();
+
+    const freshSid = 'sid-fresh-login';
+    allowNewSessionAfterRevocation(user.id, freshSid);
+    const freshAccess = generateAccessToken(user, freshSid);
+    const allowedNext = vi.fn();
+    const allowedRes = createMockResponse();
+    verifyAccessToken({ headers: { authorization: `Bearer ${freshAccess}` } } as unknown as Request, allowedRes, allowedNext);
+    expect(allowedNext).toHaveBeenCalledTimes(1);
   });
 });

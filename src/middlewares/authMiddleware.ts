@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import type { AccessTokenPayload } from '../types/auth';
-import { JWT_SECRET } from '../utils/tokenUtils';
+import { isAccessTokenRevoked, JWT_SECRET } from '../utils/tokenUtils';
 
 export const verifyAccessToken = (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
@@ -19,6 +19,9 @@ export const verifyAccessToken = (req: Request, res: Response, next: NextFunctio
   try {
     // Verify the access token using the JWT_SECRET
     const decoded = jwt.verify(token, JWT_SECRET) as AccessTokenPayload & JwtPayload;
+    if (isAccessTokenRevoked(decoded)) {
+      return res.status(401).json({ message: 'Session has been revoked.', code: 'SESSION_REVOKED', details: {} });
+    }
     // Attach the decoded user payload to the request object
     req.user = decoded;
     next(); // Proceed to the next middleware/route handler

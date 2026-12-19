@@ -6,10 +6,13 @@ import { UserRole } from '../generated/prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { prisma } from '../lib/prisma';
 import {
+  allowNewSessionAfterRevocation,
   generateAccessToken,
   generateRefreshToken,
   sendRefreshToken,
   clearRefreshToken,
+  markSessionRevoked,
+  markUserSessionsRevoked,
   JWT_REFRESH_SECRET,
   REFRESH_TOKEN_EXPIRATION_DAYS,
 } from '../utils/tokenUtils';
@@ -107,6 +110,7 @@ export const signup = async (req: Request, res: Response) => {
         hashedToken,
       },
     });
+    allowNewSessionAfterRevocation(newUser.id, sessionId);
 
     sendRefreshToken(res, refreshToken);
     return res.status(201).json({
@@ -171,6 +175,7 @@ export const login = async (req: Request, res: Response) => {
         hashedToken,
       },
     });
+    allowNewSessionAfterRevocation(user.id, sessionId);
 
     // Clean up stale tokens for this user in background
     void pruneStaleTokens(user.id);
@@ -323,6 +328,7 @@ export const refreshToken = async (req: Request, res: Response) => {
     }
     if (lastErrorStatus?.compromisedUserId) {
       console.warn(`Suspicious refresh token reuse detected for user ${lastErrorStatus.compromisedUserId}. Revoking all sessions.`);
+      markUserSessionsRevoked(lastErrorStatus.compromisedUserId);
       await prisma.refreshToken.updateMany({
         where: { userId: lastErrorStatus.compromisedUserId },
         data: { revoked: true },
@@ -383,6 +389,7 @@ export const logout = async (req: Request, res: Response) => {
       const payload = jwt.verify(token, JWT_REFRESH_SECRET) as JwtPayload;
 
       if (payload?.sid) {
+        markSessionRevoked(payload.sid);
         await prisma.refreshToken.updateMany({
           where: { id: payload.sid, revoked: false },
           data: { revoked: true },
