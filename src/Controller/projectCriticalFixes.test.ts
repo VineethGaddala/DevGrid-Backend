@@ -447,6 +447,65 @@ describe("critical and medium severity fixes", () => {
     expect(syncSharedPathNodesMock).not.toHaveBeenCalled();
   });
 
+  it("updatePath allows removing lesson nodes when forceRemoveNodes is true and promotes next locked node", async () => {
+    prismaMock.path.findUnique
+      .mockResolvedValueOnce({
+        id: UUID_1,
+        roleId: "role-1",
+        pathNodes: [
+          { order: 1, nodeId: UUID_2, node: { id: UUID_2, nodeType: "LESSON" } },
+          { order: 2, nodeId: UUID_3, node: { id: UUID_3, nodeType: "LESSON" } },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id: UUID_1,
+        roleId: "role-1",
+        role: { id: "role-1", title: "Role" },
+        pathNodes: [{ order: 1, node: { id: UUID_3, nodeType: "LESSON" } }],
+      });
+
+    const userNodeProgressUpdate = vi.fn().mockResolvedValue({});
+    const userNodeProgressUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      userProjectProgress: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      userNodeProgress: {
+        count: vi.fn(),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+        updateMany: userNodeProgressUpdateMany,
+        findMany: vi.fn().mockResolvedValue([{ id: "unp-2", nodeId: UUID_3, status: "LOCKED" }]),
+        update: userNodeProgressUpdate,
+      },
+      projectSubmission: { count: vi.fn().mockResolvedValue(0) },
+      path: { update: vi.fn().mockResolvedValue({}) },
+      userPath: { findMany: vi.fn().mockResolvedValue([{ id: "up-1" }]) },
+    };
+    prismaMock.$transaction.mockImplementation(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    );
+
+    const req = {
+      params: { id: UUID_1 },
+      body: {
+        forceRemoveNodes: true,
+        technologiesJson: [{ id: UUID_3, order: 1, nodeType: "LESSON", title: "Kept Node" }],
+      },
+    } as unknown as Request;
+    const res = createMockResponse();
+
+    await updatePath(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(tx.userNodeProgress.count).not.toHaveBeenCalled();
+    expect(tx.userNodeProgress.deleteMany).toHaveBeenCalledWith({
+      where: { userPath: { pathId: UUID_1 }, nodeId: { in: [UUID_2] } },
+    });
+    expect(syncSharedPathNodesMock).toHaveBeenCalledTimes(1);
+    expect(userNodeProgressUpdate).toHaveBeenCalledWith({
+      where: { id: "unp-2" },
+      data: { status: "ACTIVE" },
+    });
+  });
+
   it("updatePath rejects placing a project node at position 1", async () => {
     prismaMock.path.findUnique.mockResolvedValue({
       id: UUID_1,
@@ -472,7 +531,7 @@ describe("critical and medium severity fixes", () => {
     expect(syncSharedPathNodesMock).not.toHaveBeenCalled();
   });
 
-  it("seedProjects only attaches MERN pilot to MERN/React+Node stacks, not Java or Python Full Stack", () => {
+  it("seedProjects attaches stack-specific ecommerce and task-manager projects for MERN, Java, and Python Full Stack", () => {
     const reactNode = { id: "n-react", title: "React.js", technologies: ["React"] };
     const nodeBackend = { id: "n-node", title: "Node & Express", technologies: ["Node.js", "Express"] };
     const javaBackend = { id: "n-java", title: "Spring Boot", technologies: ["Java", "Spring Boot"] };
@@ -499,7 +558,8 @@ describe("critical and medium severity fixes", () => {
     });
     expect(javaLinks.map((l) => l.slug)).toEqual([
       "pilot-react-portfolio",
-      "fs0-general-ecommerce",
+      "fs0-java-ecommerce",
+      "pilot-java-task-manager",
       "fs1-individual-real-product",
     ]);
 
@@ -510,7 +570,8 @@ describe("critical and medium severity fixes", () => {
       pathNodes: [{ node: pythonBackend }],
     });
     expect(pythonLinks.map((l) => l.slug)).toEqual([
-      "fs0-general-ecommerce",
+      "fs0-python-ecommerce",
+      "pilot-python-task-manager",
       "fs1-individual-real-product",
     ]);
   });

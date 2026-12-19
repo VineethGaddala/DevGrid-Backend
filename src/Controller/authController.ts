@@ -3,7 +3,7 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import { UserRole } from '../generated/prisma/client';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { prisma } from '../lib/prisma';
 import {
   generateAccessToken,
@@ -13,6 +13,19 @@ import {
   JWT_REFRESH_SECRET,
   REFRESH_TOKEN_EXPIRATION_DAYS,
 } from '../utils/tokenUtils';
+
+const REFRESH_RACE_GRACE_MS = 15_000;
+
+const hashRefreshTokenForBcrypt = (token: string): string =>
+  createHash('sha256').update(token).digest('hex');
+
+const verifyRefreshTokenHash = async (token: string, hashedToken: string): Promise<boolean> => {
+  if (await bcrypt.compare(hashRefreshTokenForBcrypt(token), hashedToken)) {
+    return true;
+  }
+  // Backwards compatibility for tokens hashed prior to SHA-256 pre-hashing
+  return bcrypt.compare(token, hashedToken);
+};
 
 /**
  * Prunes expired and stale revoked refresh tokens from the database
@@ -84,7 +97,7 @@ export const signup = async (req: Request, res: Response) => {
     // Generate tokens
     const accessToken = generateAccessToken(newUser, sessionId);
     const refreshToken = generateRefreshToken(newUser, sessionId);
-    const hashedToken = await bcrypt.hash(refreshToken, 10);
+    const hashedToken = await bcrypt.hash(hashRefreshTokenForBcrypt(refreshToken), 10);
 
     // Store refresh token in DB with the exact sessionId as its primary key
     await prisma.refreshToken.create({
@@ -148,7 +161,7 @@ export const login = async (req: Request, res: Response) => {
     // Generate tokens
     const accessToken = generateAccessToken(user, sessionId);
     const refreshToken = generateRefreshToken(user, sessionId);
-    const hashedToken = await bcrypt.hash(refreshToken, 10);
+    const hashedToken = await bcrypt.hash(hashRefreshTokenForBcrypt(refreshToken), 10);
 
     // Store refresh token in DB with the exact sessionId as its primary key
     await prisma.refreshToken.create({
@@ -175,9 +188,38 @@ export const login = async (req: Request, res: Response) => {
   }
 };
 
+const extractRefreshTokenCandidates = (req: Request): string[] => {
+  const candidates: string[] = [];
+  const rawHeader = req.headers.cookie;
+  if (typeof rawHeader === 'string') {
+    for (const part of rawHeader.split(';')) {
+      const eqIndex = part.indexOf('=');
+      if (eqIndex === -1) continue;
+      const name = part.slice(0, eqIndex).trim();
+      if (name !== 'jid') continue;
+      const rawVal = part.slice(eqIndex + 1).trim();
+      try {
+        const decoded = decodeURIComponent(rawVal);
+        if (decoded && !candidates.includes(decoded)) {
+          candidates.push(decoded);
+        }
+      } catch {
+        if (rawVal && !candidates.includes(rawVal)) {
+          candidates.push(rawVal);
+        }
+      }
+    }
+  }
+  const cookieParserVal = req.cookies?.jid;
+  if (typeof cookieParserVal === 'string' && cookieParserVal && !candidates.includes(cookieParserVal)) {
+    candidates.unshift(cookieParserVal);
+  }
+  return candidates;
+};
+
 export const refreshToken = async (req: Request, res: Response) => {
-  const token = req.cookies.jid;
-  if (!token) {
+  const candidates = extractRefreshTokenCandidates(req);
+  if (candidates.length === 0) {
     clearRefreshToken(res);
     return res.status(401).json({
       message: 'Refresh token missing.',
@@ -186,85 +228,114 @@ export const refreshToken = async (req: Request, res: Response) => {
     });
   }
 
-  let payload: JwtPayload;
-  try {
-    payload = jwt.verify(token, JWT_REFRESH_SECRET) as JwtPayload;
-  } catch (err) {
-    console.error('Refresh token verification error:', err);
-    clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'Invalid or expired refresh token.',
-      code: 'INVALID_REFRESH_TOKEN',
-      details: {},
+  let token: string | null = null;
+  let payload: JwtPayload | null = null;
+  let dbToken: Awaited<ReturnType<typeof prisma.refreshToken.findUnique>> = null;
+  let user: Awaited<ReturnType<typeof prisma.user.findUnique<{ where: { id: string }; include: { studentProfile: true } }>>> = null;
+  let lastErrorStatus: { status: number; body: Record<string, unknown>; compromisedUserId?: string } | null = null;
+
+  for (const candidate of candidates) {
+    let candidatePayload: JwtPayload;
+    try {
+      candidatePayload = jwt.verify(candidate, JWT_REFRESH_SECRET) as JwtPayload;
+    } catch (err) {
+      console.error('Refresh token verification error:', err);
+      lastErrorStatus = {
+        status: 401,
+        body: { message: 'Invalid or expired refresh token.', code: 'INVALID_REFRESH_TOKEN', details: {} },
+      };
+      continue;
+    }
+
+    if (!candidatePayload.sub || !candidatePayload.sid) {
+      lastErrorStatus = {
+        status: 401,
+        body: { message: 'Malformed refresh token payload.', code: 'UNAUTHENTICATED', details: {} },
+      };
+      continue;
+    }
+
+    const candidateUser = await prisma.user.findUnique({
+      where: { id: candidatePayload.sub },
+      include: { studentProfile: true },
     });
+
+    if (!candidateUser || !candidateUser.isActive) {
+      lastErrorStatus = {
+        status: 401,
+        body: { message: 'User not found or account is deactivated.', code: 'UNAUTHENTICATED', details: {} },
+      };
+      continue;
+    }
+
+    const candidateDbToken = await prisma.refreshToken.findUnique({
+      where: { id: candidatePayload.sid },
+    });
+
+    if (!candidateDbToken || candidateDbToken.userId !== candidateUser.id) {
+      lastErrorStatus = {
+        status: 401,
+        body: { message: 'Session not found or expired.', code: 'UNAUTHENTICATED', details: {} },
+      };
+      continue;
+    }
+
+    if (candidateDbToken.revoked) {
+      const msSinceRevoked = Date.now() - candidateDbToken.updatedAt.getTime();
+      if (msSinceRevoked < REFRESH_RACE_GRACE_MS) {
+        lastErrorStatus = {
+          status: 409,
+          body: { message: 'Session was just refreshed by another request.', code: 'REFRESH_RACE_RETRY', details: {} },
+        };
+      } else {
+        lastErrorStatus = {
+          status: 401,
+          body: {
+            message: 'Compromised token reuse detected. All sessions have been terminated.',
+            code: 'TOKEN_COMPROMISED',
+            details: {},
+          },
+          compromisedUserId: candidateUser.id,
+        };
+      }
+      continue;
+    }
+
+    const isMatch = await verifyRefreshTokenHash(candidate, candidateDbToken.hashedToken);
+    if (!isMatch) {
+      lastErrorStatus = {
+        status: 401,
+        body: { message: 'Invalid session token.', code: 'UNAUTHENTICATED', details: {} },
+      };
+      continue;
+    }
+
+    token = candidate;
+    payload = candidatePayload;
+    dbToken = candidateDbToken;
+    user = candidateUser;
+    break;
   }
 
-  // Ensure payload has subject (user ID) and sessionId
-  if (!payload.sub || !payload.sid) {
-    console.error('Refresh token is missing subject or sessionId.');
+  if (!token || !payload || !dbToken || !user) {
+    if (lastErrorStatus?.status === 409) {
+      return res.status(409).json(lastErrorStatus.body);
+    }
+    if (lastErrorStatus?.compromisedUserId) {
+      console.warn(`Suspicious refresh token reuse detected for user ${lastErrorStatus.compromisedUserId}. Revoking all sessions.`);
+      await prisma.refreshToken.updateMany({
+        where: { userId: lastErrorStatus.compromisedUserId },
+        data: { revoked: true },
+      });
+    }
     clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'Malformed refresh token payload.',
-      code: 'UNAUTHENTICATED',
-      details: {},
-    });
-  }
-
-  const user = await prisma.user.findUnique({
-    where: { id: payload.sub },
-    include: {
-      studentProfile: true,
-    },
-  });
-
-  if (!user || !user.isActive) {
-    clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'User not found or account is deactivated.',
-      code: 'UNAUTHENTICATED',
-      details: {},
-    });
-  }
-
-  // 1. Direct O(1) indexed lookup using payload.sid (matching RefreshToken.id)
-  const dbToken = await prisma.refreshToken.findUnique({
-    where: { id: payload.sid },
-  });
-
-  if (!dbToken || dbToken.userId !== user.id) {
-    clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'Session not found or expired.',
-      code: 'UNAUTHENTICATED',
-      details: {},
-    });
-  }
-
-  // 2. Token Reuse / Replay Detection:
-  // If an already-revoked token is submitted, the session family has been compromised!
-  if (dbToken.revoked) {
-    console.warn(`Suspicious refresh token reuse detected for user ${user.id}. Revoking all sessions.`);
-    await prisma.refreshToken.updateMany({
-      where: { userId: user.id },
-      data: { revoked: true },
-    });
-    clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'Compromised token reuse detected. All sessions have been terminated.',
-      code: 'TOKEN_COMPROMISED',
-      details: {},
-    });
-  }
-
-  // 3. Verify single token hash asynchronously (no event loop blocking)
-  const isMatch = await bcrypt.compare(token, dbToken.hashedToken);
-  if (!isMatch) {
-    clearRefreshToken(res);
-    return res.status(401).json({
-      message: 'Invalid session token.',
-      code: 'UNAUTHENTICATED',
-      details: {},
-    });
+    return res.status(lastErrorStatus?.status ?? 401).json(
+      lastErrorStatus?.body ?? {
+        message: 'Invalid or expired refresh token.',
+        code: 'INVALID_REFRESH_TOKEN',
+        details: {},
+      },
+    );
   }
 
   // 4. Atomic Token Rotation:
@@ -272,7 +343,7 @@ export const refreshToken = async (req: Request, res: Response) => {
   const nextSessionId = randomUUID();
   const newAccessToken = generateAccessToken(user, nextSessionId);
   const newRefreshToken = generateRefreshToken(user, nextSessionId);
-  const newHashedToken = await bcrypt.hash(newRefreshToken, 10);
+  const newHashedToken = await bcrypt.hash(hashRefreshTokenForBcrypt(newRefreshToken), 10);
 
   try {
     await prisma.$transaction([
@@ -290,7 +361,6 @@ export const refreshToken = async (req: Request, res: Response) => {
     ]);
   } catch (rotationError) {
     console.error('Failed to atomically rotate refresh token:', rotationError);
-    clearRefreshToken(res);
     return res.status(500).json({
       message: 'Server error during session refresh.',
       code: 'ROTATION_FAILED',
@@ -306,9 +376,9 @@ export const refreshToken = async (req: Request, res: Response) => {
 };
 
 export const logout = async (req: Request, res: Response) => {
-  const token = req.cookies.jid;
+  const candidates = extractRefreshTokenCandidates(req);
 
-  if (token) {
+  for (const token of candidates) {
     try {
       const payload = jwt.verify(token, JWT_REFRESH_SECRET) as JwtPayload;
 

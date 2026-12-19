@@ -102,7 +102,7 @@ export const selectRole = async (req: Request, res: Response) => {
 
         if (!updatedUserWithProfile) return res.status(404).json({ message: 'User not found after update.' });
 
-        const sessionId = randomBytes(16).toString('hex');
+        const sessionId = req.user?.sid || randomBytes(16).toString('hex');
 
         const accessToken = generateAccessToken(updatedUserWithProfile, sessionId);
         return res.status(200).json({

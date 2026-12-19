@@ -101,7 +101,7 @@ export const completeOnboarding = async (req: Request, res: Response) => {
     });
 
     return res.status(200).json({
-      accessToken: generateAccessToken(user, randomBytes(16).toString("hex")),
+      accessToken: generateAccessToken(user, req.user?.sid || randomBytes(16).toString("hex")),
       state: user.state,
     });
   } catch (error) {

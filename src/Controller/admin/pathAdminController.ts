@@ -101,6 +101,7 @@ export const updatePath = async (req: Request, res: Response) => {
   try {
     const existing = await prisma.path.findUnique({ where: { id }, include: pathNodesInclude });
     if (!existing) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
+    const forceRemoveNodes = req.body.forceRemoveNodes === true;
     const existingNodes = toLearningNodes(existing.pathNodes);
     const nodes = req.body.technologiesJson === undefined
       ? existingNodes
@@ -114,7 +115,7 @@ export const updatePath = async (req: Request, res: Response) => {
       .map((link) => link.nodeId);
 
     await prisma.$transaction(async (tx) => {
-      if (removedLessonNodeIds.length) {
+      if (removedLessonNodeIds.length && !forceRemoveNodes) {
         const progressCount = await tx.userNodeProgress.count({ where: { userPath: { pathId: id }, nodeId: { in: removedLessonNodeIds } } });
         if (progressCount) {
           throw new PathConflictError(
@@ -153,6 +154,42 @@ export const updatePath = async (req: Request, res: Response) => {
         ...(req.body.fresherDemand === undefined ? {} : { fresherDemand: Number(req.body.fresherDemand) }),
       } });
       await syncSharedPathNodes(tx, id, existing.roleId, nodes);
+
+      if (forceRemoveNodes && removedNodeIds.length > 0) {
+        const affectedUserPaths = await tx.userPath.findMany({
+          where: { pathId: id },
+          select: { id: true },
+        });
+        const nodeTypeById = new Map(nodes.map((node) => [node.id, node.nodeType]));
+        for (const userPath of affectedUserPaths) {
+          for (const node of nodes) {
+            await tx.userNodeProgress.updateMany({
+              where: { userPathId: userPath.id, nodeId: node.id },
+              data: { order: node.order, nodeTitle: node.title },
+            });
+          }
+          const remainingProgress = await tx.userNodeProgress.findMany({
+            where: { userPathId: userPath.id },
+            orderBy: { order: "asc" },
+            select: { id: true, nodeId: true, status: true },
+          });
+          const hasActive = remainingProgress.some((entry) => entry.status === "ACTIVE");
+          if (!hasActive) {
+            const orderedRemaining = nodes
+              .map((node) => remainingProgress.find((entry) => entry.nodeId === node.id))
+              .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+            const nextToActivate = orderedRemaining.find(
+              (entry) => entry.status === "LOCKED" && nodeTypeById.get(entry.nodeId) !== "PROJECT",
+            );
+            if (nextToActivate) {
+              await tx.userNodeProgress.update({
+                where: { id: nextToActivate.id },
+                data: { status: "ACTIVE" },
+              });
+            }
+          }
+        }
+      }
     });
     const updated = await prisma.path.findUnique({ where: { id }, include: { role: true, ...pathNodesInclude } });
     return res.json(updated && serializePath(updated));

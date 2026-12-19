@@ -4,6 +4,169 @@ import { prisma } from "../lib/prisma";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 
+interface EcommerceTemplateConfig {
+  slug: string;
+  title: string;
+  description: string;
+  prerequisites: string[];
+  technicalRequirements: string[];
+  referenceResources: Array<{ title: string; url: string; type: string }>;
+}
+
+const createEcommerceProject = (config: EcommerceTemplateConfig) => ({
+  slug: config.slug,
+  title: config.title,
+  stage: "FS_0" as const,
+  mode: "INDIVIDUAL" as const,
+  status: "PUBLISHED" as const,
+  isAiReviewPilot: false,
+  requiresAutomatedTests: true,
+  requiresGitHubActionsEvidence: false,
+  description: config.description,
+  problemStatement:
+    "Demonstrate the foundational ability to design, connect, and ship an end-to-end web application across frontend, API, database, and authentication layers.",
+  learningObjectives: [
+    "Design normalized database tables for users, products, carts, and orders.",
+    "Build authenticated REST APIs with input validation and proper error handling.",
+    "Connect a frontend client to real backend state and verify core flows with automated tests.",
+  ],
+  prerequisites: config.prerequisites,
+  functionalRequirements: [
+    "User signup, login, and role-aware protected routes.",
+    "Product listing, search/filtering, and product detail views.",
+    "Persistent shopping cart and checkout/order placement flow.",
+    "Order history for buyers and product inventory management for admins.",
+  ],
+  technicalRequirements: config.technicalRequirements,
+  constraints: [
+    "Must be an individual submission with original implementation.",
+    "Never store plaintext passwords or commit .env secrets.",
+  ],
+  expectedDeliverables: [
+    "Public GitHub repository containing frontend, backend, schema/migrations, and tests.",
+    "README covering setup, environment variables, architecture, and test instructions.",
+  ],
+  evaluationRubric: [
+    {
+      key: "functional-completeness",
+      title: "Functional Completeness",
+      dimension: "FUNCTIONAL_COMPLETENESS",
+      description: "Catalog, cart, order creation, and user auth flows work end-to-end.",
+      required: true,
+    },
+    {
+      key: "api-design",
+      title: "API Design",
+      dimension: "API_DESIGN",
+      description: "REST endpoints use clear semantics, status codes, and payload contracts.",
+      required: true,
+    },
+    {
+      key: "database-design",
+      title: "Database Design",
+      dimension: "DATABASE_DESIGN",
+      description: "Schema models relationships, constraints, and indexes cleanly.",
+      required: true,
+    },
+    {
+      key: "auth-and-authz",
+      title: "Authentication & Authorization",
+      dimension: "AUTH_AND_AUTHZ",
+      description: "Protected operations enforce authentication and ownership/role checks on the backend.",
+      required: true,
+    },
+    {
+      key: "testing",
+      title: "Testing",
+      dimension: "TESTING",
+      description: "Core business logic or API endpoints have automated tests.",
+      required: true,
+    },
+  ],
+  referenceResources: [
+    ...config.referenceResources,
+    { title: "OWASP Top 10 Overview", url: "https://owasp.org/www-project-top-ten/", type: "DOCUMENTATION" },
+  ],
+  submissionInstructions:
+    "Submit your public GitHub repository URL containing both client and server code, database schema, and a README explaining how to run and test the application.",
+});
+
+interface TaskManagerTemplateConfig {
+  slug: string;
+  title: string;
+  description: string;
+  prerequisites: string[];
+  technicalRequirements: string[];
+  referenceResources: Array<{ title: string; url: string; type: string }>;
+}
+
+const createTaskManagerPilotProject = (config: TaskManagerTemplateConfig) => ({
+  slug: config.slug,
+  title: config.title,
+  stage: "FS_0" as const,
+  mode: "INDIVIDUAL" as const,
+  status: "PUBLISHED" as const,
+  isAiReviewPilot: true,
+  requiresAutomatedTests: true,
+  requiresGitHubActionsEvidence: false,
+  description: config.description,
+  problemStatement:
+    "Students need to prove they can build a maintainable full-stack application with disciplined validation, automated tests, and clear separation of concerns.",
+  learningObjectives: [
+    "Implement secure user-scoped CRUD APIs with strict ownership checks.",
+    "Write automated tests covering core API endpoints, validation, and authorization boundaries.",
+    "Handle loading, empty, and error states gracefully across the UI.",
+  ],
+  prerequisites: config.prerequisites,
+  functionalRequirements: [
+    "Authenticated workspace for creating, filtering, updating, and deleting tasks.",
+    "Task status transitions, priority levels, and due dates.",
+    "User-isolated task data enforced on the server.",
+  ],
+  technicalRequirements: config.technicalRequirements,
+  constraints: [
+    "All authorization must be verified on the backend.",
+    "Automated tests must verify genuine behavior rather than trivial no-op assertions.",
+  ],
+  expectedDeliverables: [
+    "Public GitHub repository with clean commit history and automated test suite.",
+    "README documenting API endpoints, setup, and test execution.",
+  ],
+  evaluationRubric: [
+    {
+      key: "backend-architecture",
+      title: "Backend Architecture",
+      dimension: "BACKEND_ARCHITECTURE",
+      description: "Routes/controllers, services, persistence, and validation are cleanly separated.",
+      required: true,
+    },
+    {
+      key: "input-validation",
+      title: "Input Validation",
+      dimension: "INPUT_VALIDATION",
+      description: "Invalid inputs return clear 4xx responses without crashing the server.",
+      required: true,
+    },
+    {
+      key: "error-handling",
+      title: "Error Handling",
+      dimension: "ERROR_HANDLING",
+      description: "Centralized error handling avoids leaking stack traces or secrets.",
+      required: true,
+    },
+    {
+      key: "testing",
+      title: "Testing",
+      dimension: "TESTING",
+      description: "Automated tests verify core CRUD, validation, and auth functionality.",
+      required: true,
+    },
+  ],
+  referenceResources: config.referenceResources,
+  submissionInstructions:
+    "Push your full-stack codebase and automated tests to a public GitHub repository and submit the repository URL.",
+});
+
 const defaultProjects = [
   {
     slug: "pilot-react-portfolio",
@@ -79,24 +242,11 @@ const defaultProjects = [
     submissionInstructions:
       "Push your code to a public GitHub repository with a complete README.md, then submit the repository URL below.",
   },
-  {
+  createEcommerceProject({
     slug: "fs0-general-ecommerce",
     title: "General E-commerce Application",
-    stage: "FS_0" as const,
-    mode: "INDIVIDUAL" as const,
-    status: "PUBLISHED" as const,
-    isAiReviewPilot: false,
-    requiresAutomatedTests: true,
-    requiresGitHubActionsEvidence: false,
     description:
       "FS-0 Core Milestone: Build a complete full-stack e-commerce application covering authentication, product catalog, cart, orders, database persistence, and tests.",
-    problemStatement:
-      "Demonstrate the foundational ability to design, connect, and ship an end-to-end web application across frontend, API, database, and authentication layers.",
-    learningObjectives: [
-      "Design normalized database tables for users, products, carts, and orders.",
-      "Build authenticated REST APIs with input validation and proper error handling.",
-      "Connect a React frontend to real backend state and verify core flows with tests.",
-    ],
     prerequisites: [
       "HTML, CSS, JavaScript, TypeScript",
       "React.js",
@@ -104,141 +254,103 @@ const defaultProjects = [
       "Relational or document databases",
       "Authentication",
     ],
-    functionalRequirements: [
-      "User signup, login, and role-aware protected routes.",
-      "Product listing, search/filtering, and product detail views.",
-      "Persistent shopping cart and checkout/order placement flow.",
-      "Order history for buyers and product inventory management for admins.",
-    ],
     technicalRequirements: [
       "Backend API built with Node.js/Express and persistent database storage.",
       "Password hashing, token/session handling, and backend authorization checks.",
       "Consistent input validation and structured error responses.",
       "Automated tests covering key API or domain flows and basic deployment configuration.",
     ],
-    constraints: [
-      "Must be an individual submission with original implementation.",
-      "Never store plaintext passwords or commit .env secrets.",
-    ],
-    expectedDeliverables: [
-      "Public GitHub repository containing frontend, backend, schema/migrations, and tests.",
-      "README covering setup, environment variables, architecture, and test instructions.",
-    ],
-    evaluationRubric: [
-      {
-        key: "functional-completeness",
-        title: "Functional Completeness",
-        dimension: "FUNCTIONAL_COMPLETENESS",
-        description: "Catalog, cart, order creation, and user auth flows work end-to-end.",
-        required: true,
-      },
-      {
-        key: "api-design",
-        title: "API Design",
-        dimension: "API_DESIGN",
-        description: "REST endpoints use clear semantics, status codes, and payload contracts.",
-        required: true,
-      },
-      {
-        key: "database-design",
-        title: "Database Design",
-        dimension: "DATABASE_DESIGN",
-        description: "Schema models relationships, constraints, and indexes cleanly.",
-        required: true,
-      },
-      {
-        key: "auth-and-authz",
-        title: "Authentication & Authorization",
-        dimension: "AUTH_AND_AUTHZ",
-        description: "Protected operations enforce authentication and ownership/role checks on the backend.",
-        required: true,
-      },
-      {
-        key: "testing",
-        title: "Testing",
-        dimension: "TESTING",
-        description: "Core business logic or API endpoints have automated tests.",
-        required: true,
-      },
-    ],
-    referenceResources: [
-      { title: "OWASP Top 10 Overview", url: "https://owasp.org/www-project-top-ten/", type: "DOCUMENTATION" },
-    ],
-    submissionInstructions:
-      "Submit your public GitHub repository URL containing both client and server code, database schema, and a README explaining how to run and test the application.",
-  },
-  {
-    slug: "pilot-mern-task-manager",
-    title: "MERN Task Manager (AI Pilot)",
-    stage: "FS_0" as const,
-    mode: "INDIVIDUAL" as const,
-    status: "PUBLISHED" as const,
-    isAiReviewPilot: true,
-    requiresAutomatedTests: true,
-    requiresGitHubActionsEvidence: true,
+    referenceResources: [],
+  }),
+  createEcommerceProject({
+    slug: "fs0-java-ecommerce",
+    title: "Java Full-Stack E-commerce Application",
     description:
-      "Build a full-stack task and workflow manager demonstrating clean API architecture, authentication, validation, error handling, and CI workflow checks.",
-    problemStatement:
-      "Students need to prove they can build a maintainable full-stack application with disciplined validation, automated CI checks, and clear separation of concerns.",
-    learningObjectives: [
-      "Implement secure user-scoped CRUD APIs with strict ownership checks.",
-      "Configure GitHub Actions CI checks for linting, building, and automated tests.",
-      "Handle loading, empty, and error states gracefully across the UI.",
-    ],
-    prerequisites: ["React.js", "Node.js & Express", "Databases", "Basic Testing", "GitHub Actions"],
-    functionalRequirements: [
-      "Authenticated workspace for creating, filtering, updating, and deleting tasks.",
-      "Task status transitions, priority levels, and due dates.",
-      "User-isolated task data enforced on the server.",
+      "FS-0 Core Milestone: Build a complete Java full-stack e-commerce application with Spring Boot, persistent relational storage, Spring Security authentication, and automated tests.",
+    prerequisites: [
+      "HTML, CSS, JavaScript / React.js",
+      "Core Java & OOP",
+      "Spring Boot & Spring Web",
+      "Spring Data JPA / Relational Databases",
+      "Spring Security & Authentication",
     ],
     technicalRequirements: [
-      "MERN / full-stack architecture with validation and error-handling middleware.",
-      "GitHub Actions CI workflow running tests/build on push or pull request.",
-    ],
-    constraints: [
-      "All authorization must be verified on the backend.",
-      "CI workflow must run genuine checks rather than no-op steps.",
-    ],
-    expectedDeliverables: [
-      "Public GitHub repository with `.github/workflows` CI configuration.",
-      "README documenting API endpoints and test coverage.",
-    ],
-    evaluationRubric: [
-      {
-        key: "backend-architecture",
-        title: "Backend Architecture",
-        dimension: "BACKEND_ARCHITECTURE",
-        description: "Routes, controllers, services, and validation are cleanly separated.",
-        required: true,
-      },
-      {
-        key: "input-validation",
-        title: "Input Validation",
-        dimension: "INPUT_VALIDATION",
-        description: "Invalid inputs return clear 4xx responses without crashing the server.",
-        required: true,
-      },
-      {
-        key: "error-handling",
-        title: "Error Handling",
-        dimension: "ERROR_HANDLING",
-        description: "Centralized error handling avoids leaking stack traces or secrets.",
-        required: true,
-      },
-      {
-        key: "testing",
-        title: "Testing & CI",
-        dimension: "TESTING",
-        description: "Automated tests and GitHub Actions workflow verify core functionality.",
-        required: true,
-      },
+      "Backend REST API built with Java and Spring Boot using layered controller/service/repository architecture.",
+      "BCrypt password hashing, JWT or session authentication, and role/ownership authorization checks.",
+      "Bean Validation (`@Valid`) and centralized `@RestControllerAdvice` exception handling.",
+      "Automated JUnit / MockMvc tests covering key service or API flows and reproducible build setup.",
     ],
     referenceResources: [
-      { title: "GitHub Actions Quickstart", url: "https://docs.github.com/en/actions/quickstart", type: "DOCUMENTATION" },
+      { title: "Spring Boot Reference Documentation", url: "https://docs.spring.io/spring-boot/index.html", type: "DOCUMENTATION" },
     ],
-    submissionInstructions:
-      "Push your full-stack codebase and `.github/workflows` CI configuration to a public GitHub repository and submit the repository URL.",
-  },
+  }),
+  createEcommerceProject({
+    slug: "fs0-python-ecommerce",
+    title: "Python Full-Stack E-commerce Application",
+    description:
+      "FS-0 Core Milestone: Build a complete Python full-stack e-commerce application with Django/FastAPI, persistent database storage, authentication, and automated Pytest coverage.",
+    prerequisites: [
+      "HTML, CSS, JavaScript / React.js",
+      "Python 3 fundamentals",
+      "Django / Django REST Framework or FastAPI",
+      "Relational Databases & ORM",
+      "Authentication & Validation",
+    ],
+    technicalRequirements: [
+      "Backend API built with Python (Django/DRF or FastAPI) and persistent relational database migrations.",
+      "Secure password hashing, token/session authentication, and backend permission checks.",
+      "Consistent request validation (Serializers or Pydantic) and structured error responses.",
+      "Automated Pytest / Django test suite covering key API or domain flows.",
+    ],
+    referenceResources: [
+      { title: "Django Documentation", url: "https://docs.djangoproject.com/", type: "DOCUMENTATION" },
+      { title: "FastAPI Documentation", url: "https://fastapi.tiangolo.com/", type: "DOCUMENTATION" },
+    ],
+  }),
+  createTaskManagerPilotProject({
+    slug: "pilot-mern-task-manager",
+    title: "MERN Task Manager (AI Pilot)",
+    description:
+      "Build a full-stack MERN task and workflow manager demonstrating clean API architecture, authentication, validation, error handling, and automated tests.",
+    prerequisites: ["React.js", "Node.js & Express", "Databases", "Basic Testing"],
+    technicalRequirements: [
+      "MERN / full-stack architecture with validation and error-handling middleware.",
+      "Automated tests covering core API routes and business logic.",
+    ],
+    referenceResources: [
+      { title: "Express Error Handling Guide", url: "https://expressjs.com/en/guide/error-handling.html", type: "DOCUMENTATION" },
+    ],
+  }),
+  createTaskManagerPilotProject({
+    slug: "pilot-java-task-manager",
+    title: "Java Full-Stack Task Manager (AI Pilot)",
+    description:
+      "Build a full-stack Java & Spring Boot task and workflow manager demonstrating layered API architecture, Spring Security auth, validation, centralized error handling, and JUnit tests.",
+    prerequisites: ["Java & Spring Boot", "Spring Data JPA", "Frontend (React / HTML+JS)", "JUnit Testing"],
+    technicalRequirements: [
+      "Spring Boot REST API with controller, service, repository, and DTO validation layers.",
+      "Global exception handler (`@RestControllerAdvice`) returning structured 4xx/5xx responses.",
+      "Automated JUnit / MockMvc tests covering task CRUD and ownership checks.",
+    ],
+    referenceResources: [
+      { title: "Building a RESTful Web Service (Spring)", url: "https://spring.io/guides/gs/rest-service", type: "DOCUMENTATION" },
+    ],
+  }),
+  createTaskManagerPilotProject({
+    slug: "pilot-python-task-manager",
+    title: "Python Full-Stack Task Manager (AI Pilot)",
+    description:
+      "Build a full-stack Python (Django/FastAPI) task and workflow manager demonstrating clean API architecture, authentication, schema validation, error handling, and Pytest coverage.",
+    prerequisites: ["Python 3", "Django / FastAPI", "Frontend (React / HTML+JS)", "Pytest"],
+    technicalRequirements: [
+      "Django/DRF or FastAPI backend with modular routes, services/views, and schema validation.",
+      "Consistent exception handling returning clean 4xx JSON error payloads.",
+      "Automated Pytest suite covering task CRUD, validation, and user isolation.",
+    ],
+    referenceResources: [
+      { title: "Pytest Documentation", url: "https://docs.pytest.org/", type: "DOCUMENTATION" },
+    ],
+  }),
   {
     slug: "fs1-individual-real-product",
     title: "FS-1: Individual Real-Product Project",
@@ -247,20 +359,20 @@ const defaultProjects = [
     status: "PUBLISHED" as const,
     isAiReviewPilot: false,
     requiresAutomatedTests: false,
-    requiresGitHubActionsEvidence: true,
+    requiresGitHubActionsEvidence: false,
     description:
       "Early-Stage Startup Engineer Capstone: Identify a real-world problem, define target users and requirements, build an MVP with production engineering practices, deploy it, and iterate from feedback.",
     problemStatement:
       "Real engineering starts with problem discovery, not cloning tutorials. Identify an authentic user pain point and ship a reliable, secure, observable MVP.",
     learningObjectives: [
       "Define a concrete problem statement, target user persona, and scoped MVP.",
-      "Apply production practices: Docker, CI, validation, structured logging, security headers, and async jobs/notifications where appropriate.",
+      "Apply production practices: Docker, validation, structured logging, security headers, and async jobs/notifications where appropriate.",
       "Deploy a live MVP, gather real feedback, and iterate cleanly.",
     ],
     prerequisites: [
       "FS-0 Core Milestone Approved",
       "Production deployment & environment management",
-      "Docker & CI fundamentals",
+      "Docker & deployment fundamentals",
       "Security, validation, and logging fundamentals",
     ],
     functionalRequirements: [
@@ -270,7 +382,7 @@ const defaultProjects = [
       "Documented feedback or iteration log showing improvements made after initial MVP.",
     ],
     technicalRequirements: [
-      "Containerized or reproducible deployment setup (Docker / CI pipeline).",
+      "Containerized or reproducible deployment setup (Docker / deployment config).",
       "Input validation, centralized error handling, structured logging, and security fundamentals.",
       "Clean API design and responsive user interface.",
     ],
@@ -299,9 +411,9 @@ const defaultProjects = [
       },
       {
         key: "deployment",
-        title: "Production Deployment & CI",
+        title: "Production Deployment",
         dimension: "DEPLOYMENT",
-        description: "Includes reproducible build/Docker/CI setup and a working live deployment.",
+        description: "Includes reproducible build/Docker setup and a working live deployment.",
         required: true,
       },
       {
@@ -335,22 +447,39 @@ export interface SeedPathSummary {
 
 export const classifySeedPathStack = (path: SeedPathSummary) => {
   const pathText = `${path.role.title} ${path.title}`;
+  const nodeText = path.pathNodes
+    .map((link) => `${link.node.title} ${link.node.technologies.join(" ")}`)
+    .join(" ");
+  const combinedText = `${pathText} ${nodeText}`;
+
   const isFullStackOrMern = /full[- ]?stack|mern/i.test(pathText);
   const reactNode = path.pathNodes.find((link) =>
     /\breact\b/i.test(`${link.node.title} ${link.node.technologies.join(" ")}`),
   )?.node;
-  const hasNodeExpress = path.pathNodes.some((link) =>
-    /\b(node\.?js|express)\b/i.test(`${link.node.title} ${link.node.technologies.join(" ")}`),
-  );
-  const isNonMernStack = /\b(java|python|spring|django|flask|golang|ruby|rails|dotnet|\.net)\b/i.test(pathText);
-  const isMernPath = /\bmern\b/i.test(pathText) || (Boolean(reactNode) && hasNodeExpress && !isNonMernStack);
+  const hasNodeExpress = /\b(node\.?js|express)\b/i.test(nodeText);
+
+  const isJavaPath = /\b(java|spring(?:\s*boot)?)\b/i.test(combinedText);
+  const isPythonPath = /\b(python|django|flask|fastapi)\b/i.test(combinedText);
+  const isOtherNonMern = /\b(golang|ruby|rails|dotnet|\.net)\b/i.test(combinedText);
+
+  const isMernPath =
+    /\bmern\b/i.test(pathText) ||
+    (Boolean(reactNode) && hasNodeExpress && !isJavaPath && !isPythonPath && !isOtherNonMern);
   const lastNode = path.pathNodes[path.pathNodes.length - 1]?.node;
 
-  return { isFullStackOrMern, isMernPath, reactNode, lastNode };
+  return {
+    isFullStackOrMern,
+    isMernPath,
+    isJavaPath: !isMernPath && isJavaPath,
+    isPythonPath: !isMernPath && !isJavaPath && isPythonPath,
+    reactNode,
+    lastNode,
+  };
 };
 
 export const buildDefaultPathProjectLinks = (path: SeedPathSummary) => {
-  const { isFullStackOrMern, isMernPath, reactNode, lastNode } = classifySeedPathStack(path);
+  const { isFullStackOrMern, isMernPath, isJavaPath, isPythonPath, reactNode, lastNode } =
+    classifySeedPathStack(path);
   if (!isFullStackOrMern) return [];
 
   const rawLinks: Array<{
@@ -369,16 +498,30 @@ export const buildDefaultPathProjectLinks = (path: SeedPathSummary) => {
     });
   }
 
+  const ecommerceSlug = isJavaPath
+    ? "fs0-java-ecommerce"
+    : isPythonPath
+      ? "fs0-python-ecommerce"
+      : "fs0-general-ecommerce";
+
   rawLinks.push({
-    slug: "fs0-general-ecommerce",
+    slug: ecommerceSlug,
     nodeId: null,
     stage: "FS_0",
     isProgressionRequirement: true,
   });
 
-  if (isMernPath) {
+  const taskManagerSlug = isMernPath
+    ? "pilot-mern-task-manager"
+    : isJavaPath
+      ? "pilot-java-task-manager"
+      : isPythonPath
+        ? "pilot-python-task-manager"
+        : null;
+
+  if (taskManagerSlug) {
     rawLinks.push({
-      slug: "pilot-mern-task-manager",
+      slug: taskManagerSlug,
       nodeId: lastNode && lastNode.id !== reactNode?.id ? lastNode.id : null,
       stage: "FS_0",
       isProgressionRequirement: false,
