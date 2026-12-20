@@ -9,8 +9,6 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "ts-node-dev src/index.ts",
-    "worker": "ts-node-dev src/worker.ts",
-    "worker:start": "node dist/worker.js",
     "seed:projects": "ts-node src/scripts/seedProjects.ts",
     "test": "vitest run src"
   },

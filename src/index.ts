@@ -17,6 +17,7 @@ import projectRouter from './Routes/projectRoute';
 import { verifyAccessToken } from './middlewares/authMiddleware';
 import { adminAuth } from './middlewares/adminAuthMiddleware';
 import { processOutboxBatch } from './services/notificationService';
+import { runOutboxOnce, startOutboxScheduler } from './services/outboxRunner';
 import { pruneExpiredRateLimits } from './services/rateLimitService';
 import { pruneStaleTokens } from './Controller/authController';
 import { isAllowedOrigin } from './utils/originUtils';
@@ -24,9 +25,7 @@ import { syncRevocationCachesFromDb } from './utils/tokenUtils';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const OUTBOX_INTERVAL_MS = 15_000;
 const REVOCATION_SYNC_INTERVAL_MS = 30_000;
-let outboxRunInProgress = false;
 
 app.disable('x-powered-by');
 
@@ -37,18 +36,6 @@ if (trustProxyConfig) {
 } else if (process.env.NODE_ENV === 'production') {
   app.set('trust proxy', 1);
 }
-
-const runOutboxOnce = async () => {
-  if (outboxRunInProgress) return false;
-
-  outboxRunInProgress = true;
-  try {
-    await processOutboxBatch(10);
-    return true;
-  } finally {
-    outboxRunInProgress = false;
-  }
-};
 
 app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -79,7 +66,7 @@ app.use(cookieParser());
 
 app.post('/admin/outbox/process', verifyAccessToken, adminAuth, async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const started = await runOutboxOnce();
+    const started = await runOutboxOnce(20, processOutboxBatch);
     res.status(started ? 200 : 409).json({
       message: started ? 'Outbox job processing completed.' : 'Outbox job processing is already in progress.',
     });
@@ -116,12 +103,7 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 app.listen(PORT, () => {
   console.log(`Server is operating live on: http://localhost:${PORT}`);
   void syncRevocationCachesFromDb();
-
-  setInterval(() => {
-    void runOutboxOnce().catch((error) => {
-      console.error('Scheduled outbox run failed:', error);
-    });
-  }, OUTBOX_INTERVAL_MS);
+  startOutboxScheduler(processOutboxBatch);
 
   const revocationSyncTimer = setInterval(() => {
     void syncRevocationCachesFromDb();

@@ -3,6 +3,7 @@ import { AiReviewStatus, AuthenticityStatus, Prisma } from "../generated/prisma/
 import { prisma } from "../lib/prisma";
 import { enqueueProjectAiReview } from "../services/aiCodeReview/projectAiReviewService";
 import { enqueueProjectAuthenticityCheck } from "../services/repoAuthenticity/projectAuthenticityService";
+import { triggerOutboxProcessing } from "../services/outboxRunner";
 import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import {
@@ -459,12 +460,14 @@ export const submitProject = async (req: Request, res: Response) => {
         },
       });
 
+      let hasQueuedJobs = false;
       if (authenticityStatus === "QUEUED" && repoSnapshot.commitSha) {
         await enqueueProjectAuthenticityCheck(tx, {
           submissionId: submission.id,
           projectId,
           commitSha: repoSnapshot.commitSha,
         });
+        hasQueuedJobs = true;
       }
 
       if (aiReviewStatus === "QUEUED" && repoSnapshot.commitSha) {
@@ -473,14 +476,19 @@ export const submitProject = async (req: Request, res: Response) => {
           projectId,
           commitSha: repoSnapshot.commitSha,
         });
+        hasQueuedJobs = true;
       }
 
-      return submission;
+      return { submission, hasQueuedJobs };
     });
 
+    if (created.hasQueuedJobs) {
+      triggerOutboxProcessing();
+    }
+
     return res.status(201).json({
-      submission: created,
-      progressStatus: created.status,
+      submission: created.submission,
+      progressStatus: created.submission.status,
     });
   } catch (error: unknown) {
     if (error instanceof GitHubRepoValidationError) {

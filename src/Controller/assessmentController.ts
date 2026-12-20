@@ -18,6 +18,7 @@ import {
   protectedModeSupported,
 } from "../services/assessmentIntegrityService";
 import { broadcastToRole, broadcastToUser } from "../services/sseHub";
+import { triggerOutboxProcessing } from "../services/outboxRunner";
 import { advanceProgressionAfterNodeMastery } from "../services/projectProgressionService";
 import type { AssessmentQuestion } from "../types/assessment";
 
@@ -397,6 +398,9 @@ export const submitAssessmentStage = async (req: Request, res: Response) => {
       // broadcastToUser(userId, "notification.created", { notificationId: outcome.peerResult.learnerNotificationId, isPersonal: true });
       for (const notification of outcome.peerResult.peerNotifications) {
         broadcastToUser(notification.userId, "notification.created", { notificationId: notification.notificationId });
+      }
+      if (outcome.peerResult.peerNotifications.length > 0) {
+        triggerOutboxProcessing();
       }
     }
   }

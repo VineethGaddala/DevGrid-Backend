@@ -4,6 +4,7 @@ import { prisma } from "../../lib/prisma";
 import { enqueueProjectAiReview } from "../../services/aiCodeReview/projectAiReviewService";
 import { enqueueProjectAuthenticityCheck } from "../../services/repoAuthenticity/projectAuthenticityService";
 import { createNotificationWithOutbox } from "../../services/notificationService";
+import { triggerOutboxProcessing } from "../../services/outboxRunner";
 import { getPeerContextByUserPathId, PeerUnavailableError, recordProgressPeerEffects } from "../../services/peerService";
 import { advanceProgressionAfterProjectApproval } from "../../services/projectProgressionService";
 import {
@@ -607,6 +608,7 @@ export const retryProjectSubmissionAiReview = async (req: Request, res: Response
       return { submissionId: submission.id, aiReviewStatus: "QUEUED" as const };
     });
 
+    triggerOutboxProcessing();
     return res.status(202).json(queued);
   } catch (error) {
     if (error instanceof ReviewStateError) {
@@ -680,6 +682,7 @@ export const retryProjectSubmissionAuthenticity = async (req: Request, res: Resp
       return { submissionId: submission.id, authenticityStatus: "QUEUED" as const };
     });
 
+    triggerOutboxProcessing();
     return res.status(202).json(queued);
   } catch (error) {
     if (error instanceof ReviewStateError) {
@@ -888,6 +891,10 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
         pathId: outcome.pathId,
         completedAt: new Date().toISOString(),
       });
+    }
+
+    if (outcome.studentNotificationId || (outcome.peerResult?.peerNotifications.length ?? 0) > 0) {
+      triggerOutboxProcessing();
     }
 
     return res.json({

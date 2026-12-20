@@ -8,6 +8,7 @@ import {
   presentPeerUser,
 } from "../services/peerService";
 import { createNotificationWithOutbox } from "../services/notificationService";
+import { triggerOutboxProcessing } from "../services/outboxRunner";
 import { addPeerStream, broadcastToRole, broadcastToUser } from "../services/sseHub";
 
 const requireUserId = (req: Request, res: Response) => {
@@ -219,6 +220,7 @@ export const addCheer = async (req: Request, res: Response) => {
 
     broadcastToRole(context.role.id, "feed.updated", { activityId });
     broadcastToUser(activity.actorId, "notification.created", { notificationId: result.notification.id });
+    triggerOutboxProcessing();
     return res.status(201).json({ id: result.cheer.id });
   } catch (error: unknown) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {

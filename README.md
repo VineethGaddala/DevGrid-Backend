@@ -1,10 +1,10 @@
-# DevGrid — Backend API & Worker Service
+# DevGrid — Backend API Service
 
 > **Structured career roadmaps, source-grounded three-stage assessments, GitHub-verified project reviews, and peer community infrastructure for aspiring software engineers.**
 
 DevGrid helps students move beyond passive tutorial watching by pairing role-specific learning paths with transcript-grounded assessments (with protected exam enforcement), real-world project milestones (`FS_0` / `FS_1`) verified via GitHub OAuth + automated authenticity/AI code review, and live peer accountability.
 
-> **Repository Setup Note:** DevGrid uses a two-repository architecture (Frontend SPA + Backend API/Worker).  
+> **Repository Setup Note:** DevGrid uses a two-repository architecture (Frontend SPA + Backend API).  
 > - **Companion Frontend Repository:** [devgrid-frontend](https://github.com/<your-username>/<your-frontend-repo>)  
 > - **Live Application:** [DevGrid Live Demo](https://your-deployed-app-url.example.com) *(replace with your deployed URL)*  
 > - **API Base URL:** `https://your-deployed-api-url.example.com` *(replace with your deployed API URL if public)*
@@ -39,7 +39,7 @@ DevGrid helps students move beyond passive tutorial watching by pairing role-spe
 - **JWT + Refresh Token Rotation:** Short-lived (`15m`) Bearer access tokens paired with `7d` `httpOnly` refresh cookies (`jid`), single-use token rotation with a `15s` multi-tab grace window, and an in-memory revocation cache.
 - **Source-Grounded 3-Stage Assessments:** Admins upload `.vtt` or `.srt` transcripts (`2 MB` JSON limit), generate and independently validate MCQs via Groq, review/approve questions, and publish banks (`>= 10` balanced questions per stage). Learners complete `EASY`, `MEDIUM`, and `ADVANCED` stages (`5` questions each, `4` required to pass) in fullscreen protected mode (`2` countable violations trigger stage failure and a `15`-minute cooldown).
 - **GitHub-Verified Project Submissions:** Learners link their GitHub account via OAuth, submit public repositories for `FS_0` / `FS_1` project nodes (max `5` versions, `60s` cooldown), and receive automated **authenticity risk scoring** (`LOW`/`MEDIUM`/`HIGH`) plus **LangGraph + Groq AI code review** for pilot projects.
-- **Durable PostgreSQL Outbox & Worker:** Guarantees reliable delivery of Web Push notifications, Groq assessment generation, GitHub authenticity checks, and AI code reviews with automatic `5`-minute stale-lock recovery and exponential backoff retries.
+- **Durable PostgreSQL Outbox:** Guarantees reliable delivery of Web Push notifications, Groq assessment generation, GitHub authenticity checks, and AI code reviews inside the API process with immediate post-commit triggers, a 15-second fallback sweep, `5`-minute stale-lock recovery, and exponential backoff retries.
 - **Role-Wide Peer Community & Real-Time Feeds:** Leaderboard, alumni directory, milestone activity feed, peer cheers, live Server-Sent Events (`/peers/stream`), and category-filtered in-app + browser Web Push notifications.
 - **Admin CMS & Review APIs:** Role-gated (`/admin/*`) endpoints for managing roles, paths, learning nodes, transcript banks, projects, submission approvals, and manual outbox execution.
 
@@ -51,21 +51,17 @@ DevGrid helps students move beyond passive tutorial watching by pairing role-spe
 flowchart LR
     Client["Frontend SPA (React 19 + Vite + SW)"] -->|HTTPS / REST + SSE + Cookies| Api["Express 5 API Server (src/index.ts)"]
     Api -->|Prisma 7 + pg| Db[("PostgreSQL")]
-    Api -->|Transactional Enqueue| Db
-    Worker["Outbox Worker (src/worker.ts)"] -->|Poll every 15s + Lock Recovery| Db
-    Api -->|In-process 15s Pass| Db
+    Api -->|Transactional Enqueue + In-Process Outbox Runner| Db
 
-    Worker -->|Assessment Gen & LangGraph Code Review| Groq["Groq LLM API"]
-    Worker -->|Commit, Tree & Artifact Checks| GitHub["GitHub REST API"]
-    Api -->|OAuth Account Link & Repo Snapshot| GitHub
-    Worker -->|VAPID Push Payloads| Push["Browser Push Services"]
+    Api -->|Assessment Gen & LangGraph Code Review| Groq["Groq LLM API"]
+    Api -->|OAuth, Repo Snapshot, Commit, Tree & Artifact Checks| GitHub["GitHub REST API"]
+    Api -->|VAPID Push Payloads| Push["Browser Push Services"]
     Push -->|Push Event| Client
 ```
 
-### Two-Process Runtime Model
+### Single-Process Runtime Model
 
-1. **HTTP API Server (`src/index.ts`)** — Serves REST and SSE traffic, handles auth/OAuth, exposes `POST /admin/outbox/process`, prunes expired/stale refresh tokens hourly, and schedules an in-process outbox pass every 15 seconds (`batchSize = 10`).
-2. **Dedicated Outbox Worker (`src/worker.ts`)** — Runs an immediate pass on startup and polls every 15 seconds (`batchSize = 20`) to process heavy AI, GitHub, and Web Push workloads independently of HTTP request lifecycles.
+**HTTP API & Outbox Server (`src/index.ts` + `src/services/outboxRunner.ts`)** — Serves REST and SSE traffic, handles auth/OAuth, exposes `POST /admin/outbox/process`, prunes expired/stale refresh tokens and rate limits hourly, and runs the durable PostgreSQL `OutboxJob` processor in-process (startup pass, immediate post-commit dispatch via `triggerOutboxProcessing()`, and a `15`-second fallback sweep with `batchSize = 20`).
 
 ---
 
@@ -222,16 +218,11 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
    npm run seed:projects
    ```
 
-4. **Run the API server and worker (2 terminals):**
+4. **Run the API server:**
 
    ```bash
-   # Terminal 1 — API Server (http://localhost:5000)
+   # API Server (http://localhost:5000) with built-in outbox runner
    npm run dev
-   ```
-
-   ```bash
-   # Terminal 2 — Dedicated Outbox Worker
-   npm run worker
    ```
 
    Then start the companion [Frontend repository](https://github.com/<your-username>/<your-frontend-repo>) on `http://localhost:5173` (Vite proxies `/api/*` to `http://localhost:5000/*`).
@@ -276,17 +267,15 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
 | --- | --- | --- |
 | `predev` | `prisma generate` | Generates Prisma client before `npm run dev`. |
 | `dev` | `ts-node-dev src/index.ts` | Runs API server in dev mode with reload. |
-| `worker` | `ts-node-dev src/worker.ts` | Runs outbox worker in dev mode. |
 | `prebuild` | `prisma generate` | Generates Prisma client before `npm run build`. |
 | `build` | `tsc` | Compiles TypeScript into `dist/`. |
 | `start` | `node dist/index.js` | Starts compiled API server. |
-| `worker:start` | `node dist/worker.js` | Starts compiled outbox worker. |
 | `seed:projects` | `ts-node src/scripts/seedProjects.ts` | Seeds default `FS_0`, `FS_1`, and pilot projects. |
 | `test` | `vitest run src` | Runs Vitest unit/service tests across `src/`. |
 
 #### Production Deployment Checklist
 
-- Run `npm run build && npx prisma migrate deploy`, then supervise `npm run start` and `npm run worker:start` as separate processes.
+- Run `npm run build && npx prisma migrate deploy`, then supervise `npm run start`.
 - Set `NODE_ENV=production` behind HTTPS, use strong unique `JWT_SECRET` / `JWT_REFRESH_SECRET`, set `FRONTEND_URL`, set `REFRESH_TOKEN_SAMESITE=none` for cross-origin deployments, and update `GITHUB_OAUTH_CALLBACK_URL`.
 
 </details>
@@ -313,13 +302,12 @@ Backend/
 |  |- services/
 |  |  |- aiCodeReview/               LangGraph + Groq review pipeline & file selector
 |  |  |- repoAuthenticity/           GitHub repo authenticity heuristics & artifact scanner
-|  |  `- *.ts                        Assessments, Groq, GitHub API, nodes, peers, notifications, SSE
+|  |  `- *.ts                        Assessments, Groq, GitHub API, nodes, peers, notifications, outboxRunner, SSE
 |  |- scripts/                       seedProjects.ts & resetProjectSubmissions.ts
 |  |- lib/prisma.ts                  Shared PrismaPg client
 |  |- types/                         TypeScript contracts
 |  |- utils/tokenUtils.ts            JWT signing, cookie helpers, revocation cache
-|  |- index.ts                       HTTP API entry point
-|  `- worker.ts                      Dedicated outbox worker entry point
+|  `- index.ts                       HTTP API & outbox runner entry point
 |- .env.example                      GitHub OAuth & verification template
 `- package.json                      Scripts & dependencies
 ```

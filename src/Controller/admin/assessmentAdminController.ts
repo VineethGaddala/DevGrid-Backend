@@ -13,6 +13,7 @@ import {
 import { parseTranscript, TranscriptValidationError } from "../../services/transcriptParser";
 import { ASSESSMENT_PROMPT_VERSION, getAssessmentGenerationProgress } from "../../services/assessmentGenerationService";
 import { getGroqAssessmentConfig } from "../../services/groqAssessmentService";
+import { triggerOutboxProcessing } from "../../services/outboxRunner";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 const sendError = (res: Response, status: number, message: string, code: string, details: unknown = {}) =>
@@ -208,6 +209,7 @@ export const requestGeneration = async (req: Request, res: Response) => {
     return true;
   });
   if (!queued) return sendError(res, 409, "Assessment generation is already active or the bank is not editable.", "GENERATION_NOT_AVAILABLE");
+  triggerOutboxProcessing();
   return res.status(202).json({ assessmentId: assessment.id, status: "GENERATION_QUEUED", progress: getAssessmentGenerationProgress(assessment.questionBankJson, assessmentTechnologies) });
 };
 

@@ -6,6 +6,7 @@ assessmentSelectionService — Builds on question-bank rules to select questions
 groqAssessmentService — Understand how question candidates are generated and validated before you study the workflow that calls it.
 assessmentGenerationService — The larger orchestration layer: it uses node lookup, question-bank validation, and Groq generation.
 notificationService — Understand notification and outbox processing; generation work is also connected to this background-processing path.
+outboxRunner — In-process startup pass, immediate post-commit trigger, and 15-second fallback sweep for `OutboxJob` batches.
 nodeProgressService — Study progress synchronization, then see how controllers call it when paths or progress change.
 peerService — Combines user and path progress into peer data and records milestone activity; it also connects to notifications.
 sseHub — Finish with the live-update transport used by controllers to broadcast peer and assessment events.

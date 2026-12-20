@@ -253,7 +253,7 @@ export const processOutboxBatch = async (batchSize = 20) => {
       }
       const attempts = job.attempts + 1;
       const failed = attempts >= job.maxAttempts;
-      const message = error instanceof Error ? error.message : "Unknown worker error";
+      const message = error instanceof Error ? error.message : "Unknown outbox error";
       await prisma.outboxJob.update({
         where: { id: job.id },
         data: {
