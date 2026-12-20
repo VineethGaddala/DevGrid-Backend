@@ -5,18 +5,8 @@
 DevGrid helps students move beyond passive tutorial watching by pairing role-specific learning paths with transcript-grounded assessments (with protected exam enforcement), real-world project milestones (`FS_0` / `FS_1`) verified via GitHub OAuth + automated authenticity/AI code review, and live peer accountability.
 
 > **Repository Setup Note:** DevGrid uses a two-repository architecture (Frontend SPA + Backend API).  
-> - **Companion Frontend Repository:** [devgrid-frontend](https://github.com/<your-username>/<your-frontend-repo>)  
-> - **Live Application:** [DevGrid Live Demo](https://your-deployed-app-url.example.com) *(replace with your deployed URL)*  
-> - **API Base URL:** `https://your-deployed-api-url.example.com` *(replace with your deployed API URL if public)*
-
----
-
-## Visuals & Architecture Preview
-
-<!-- Replace with actual screenshots/GIFs of Swagger/Postman, Admin Review Workspace, or Architecture Export -->
-| System Flow | Admin Assessment & Submission Review |
-| --- | --- |
-| *Add a screenshot or exported diagram (`docs/architecture.png`)* | *Add a screenshot of the Admin submission/assessment review view (`docs/admin-review.png`)* |
+> - **Companion Frontend Repository:** [devgrid-frontend](https://github.com/VineethGaddala/DevGrid-Frontend.git)  
+> - **Live Application:** [DevGrid Live Demo](https://devgrid-backend.onrender.com)
 
 ---
 
@@ -228,7 +218,7 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
    npm run dev
    ```
 
-   Then start the companion [Frontend repository](https://github.com/<your-username>/<your-frontend-repo>) on `http://localhost:5173` (Vite proxies `/api/*` to `http://localhost:5000/*`).
+   Then start the companion [Frontend repository](https://github.com/VineethGaddala/DevGrid-Frontend.git) on `http://localhost:5173` (Vite proxies `/api/*` to `http://localhost:5000/*`).
 
 <details>
 <summary><strong>Full Environment Variables & NPM Scripts Reference</strong> (click to expand)</summary>
