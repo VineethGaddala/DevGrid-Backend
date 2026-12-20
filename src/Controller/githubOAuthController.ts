@@ -3,7 +3,7 @@ import axios from "axios";
 import type { Request, Response } from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
 import { prisma } from "../lib/prisma";
-import { JWT_SECRET } from "../utils/tokenUtils";
+import { JWT_ALGORITHM, OAUTH_STATE_SECRET } from "../utils/tokenUtils";
 
 const OAUTH_NONCE_COOKIE = "gh_oauth_nonce";
 const OAUTH_STATE_TTL_SECONDS = 10 * 60;
@@ -182,8 +182,8 @@ export const startGitHubOAuthLink = async (req: Request, res: Response) => {
       redirectTo,
       purpose: "github_link",
     },
-    JWT_SECRET,
-    { expiresIn: OAUTH_STATE_TTL_SECONDS },
+    OAUTH_STATE_SECRET,
+    { expiresIn: OAUTH_STATE_TTL_SECONDS, algorithm: JWT_ALGORITHM },
   );
 
   res.cookie(OAUTH_NONCE_COOKIE, nonce, {
@@ -217,7 +217,9 @@ export const handleGitHubOAuthCallbackWithClient = async (
 
   let statePayload: GitHubOAuthStatePayload;
   try {
-    statePayload = jwt.verify(rawState, JWT_SECRET) as GitHubOAuthStatePayload;
+    statePayload = jwt.verify(rawState, OAUTH_STATE_SECRET, {
+      algorithms: [JWT_ALGORITHM],
+    }) as GitHubOAuthStatePayload;
   } catch {
     return res.redirect(appendQueryStatus("/profile", "invalid_state"));
   }

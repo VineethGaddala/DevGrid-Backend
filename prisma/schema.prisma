@@ -31,7 +31,8 @@ model User {
 
   role UserRole @default(STUDENT)
 
-  isActive Boolean @default(true)
+  isActive        Boolean   @default(true)
+  tokenValidAfter DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -92,14 +93,37 @@ model StudentProfile {
   @@index([collegeName])
 }
 
+enum RefreshTokenRevokeReason {
+  ROTATED
+  LOGGED_OUT
+  COMPROMISED
+}
+
 model RefreshToken {
-  id          String   @id @default(uuid())
-  hashedToken String   @unique // Store hashed refresh token for security
-  userId      String
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  revoked     Boolean  @default(false)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id            String                    @id @default(uuid())
+  hashedToken   String                    @unique // Store hashed refresh token for security
+  userId        String
+  user          User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  revoked       Boolean                   @default(false)
+  revokedReason RefreshTokenRevokeReason?
+  replacedById  String?
+  expiresAt     DateTime?
+  createdAt     DateTime                  @default(now())
+  updatedAt     DateTime                  @updatedAt
+
+  @@index([userId, revoked])
+  @@index([createdAt])
+  @@index([revoked, updatedAt])
+  @@index([expiresAt])
+}
+
+model AuthRateLimit {
+  key       String   @id
+  count     Int      @default(1)
+  resetAt   DateTime
+  updatedAt DateTime @updatedAt
+
+  @@index([resetAt])
 }
 
 //- ADMIN CONTENT MANAGEMENT MODELS -//

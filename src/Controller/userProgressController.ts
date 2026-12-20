@@ -3,7 +3,6 @@ import { prisma } from "../lib/prisma";
 import { pathNodesInclude, toLearningNodes } from "../services/pathNodeLibraryService";
 import { loadOrSyncUserPathProgress } from "../services/projectProgressionService";
 import { UserState } from "../generated/prisma/client";
-import { randomBytes } from "crypto";
 import { generateAccessToken } from "../utils/tokenUtils";
 
 export const getUserPathAndProgress = async (req: Request, res: Response) => {
@@ -80,14 +79,16 @@ export const getUserPathAndProgress = async (req: Request, res: Response) => {
 
 export const completeOnboarding = async (req: Request, res: Response) => {
   const userId = req.user?.sub;
-  if (!userId) return res.status(401).json({ message: "User not authenticated." });
+  const sessionId = req.user?.sid;
+  if (!userId || !sessionId) return res.status(401).json({ message: "User not authenticated." });
 
   try {
     const existingUser = await prisma.user.findUnique({
       where: { id: userId },
-      select: { state: true },
+      select: { state: true, isActive: true },
     });
     if (!existingUser) return res.status(404).json({ message: "User not found." });
+    if (!existingUser.isActive) return res.status(403).json({ message: "Account is deactivated." });
     if (existingUser.state === UserState.NEW_USER) {
       return res.status(400).json({ message: "Choose a role before opening a learning path." });
     }
@@ -101,7 +102,7 @@ export const completeOnboarding = async (req: Request, res: Response) => {
     });
 
     return res.status(200).json({
-      accessToken: generateAccessToken(user, req.user?.sid || randomBytes(16).toString("hex")),
+      accessToken: generateAccessToken(user, sessionId),
       state: user.state,
     });
   } catch (error) {

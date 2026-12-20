@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import type { AccessTokenPayload } from '../types/auth';
-import { isAccessTokenRevoked, JWT_SECRET } from '../utils/tokenUtils';
+import { isAccessTokenRevoked, JWT_ALGORITHM, JWT_SECRET } from '../utils/tokenUtils';
 
 export const verifyAccessToken = (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
@@ -17,19 +17,31 @@ export const verifyAccessToken = (req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    // Verify the access token using the JWT_SECRET
-    const decoded = jwt.verify(token, JWT_SECRET) as AccessTokenPayload & JwtPayload;
-    if (isAccessTokenRevoked(decoded)) {
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: [JWT_ALGORITHM],
+    }) as Partial<AccessTokenPayload> & JwtPayload & { purpose?: unknown };
+
+    if (
+      decoded.typ !== 'access'
+      || decoded.purpose !== undefined
+      || typeof decoded.sub !== 'string' || !decoded.sub
+      || typeof decoded.sid !== 'string' || !decoded.sid
+      || typeof decoded.role !== 'string' || !decoded.role
+    ) {
+      return res.status(401).json({ message: 'Invalid access token.', code: 'INVALID_ACCESS_TOKEN', details: {} });
+    }
+
+    const payload = decoded as AccessTokenPayload & JwtPayload;
+    if (isAccessTokenRevoked(payload)) {
       return res.status(401).json({ message: 'Session has been revoked.', code: 'SESSION_REVOKED', details: {} });
     }
-    // Attach the decoded user payload to the request object
-    req.user = decoded;
-    next(); // Proceed to the next middleware/route handler
+
+    req.user = payload;
+    next();
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
       return res.status(401).json({ message: 'Access token expired.', code: 'ACCESS_TOKEN_EXPIRED', details: {} });
     }
-    // For other errors (malformed, invalid signature), treat as invalid token
     return res.status(401).json({ message: 'Invalid access token.', code: 'INVALID_ACCESS_TOKEN', details: {} });
   }
 };

@@ -22,7 +22,7 @@ import {
   startGitHubOAuthLink,
   type GitHubOAuthHttpClient,
 } from "./githubOAuthController";
-import { JWT_SECRET } from "../utils/tokenUtils";
+import { OAUTH_STATE_SECRET } from "../utils/tokenUtils";
 
 const createMockRes = () => {
   const cookies: Record<string, { value: string; options?: Record<string, unknown> | undefined }> = {};
@@ -95,7 +95,7 @@ describe("githubOAuthController", () => {
     expect(authorizeUrl.searchParams.get("scope")).toBe("read:user user:email");
 
     const state = authorizeUrl.searchParams.get("state")!;
-    const decoded = jwt.verify(state, JWT_SECRET) as { sub: string; nonce: string; redirectTo: string };
+    const decoded = jwt.verify(state, OAUTH_STATE_SECRET) as { sub: string; nonce: string; redirectTo: string };
     expect(decoded.sub).toBe("user-1");
     expect(decoded.redirectTo).toBe("/path/projects/abc");
     expect(mock.getCookies().gh_oauth_nonce?.value).toBe(decoded.nonce);
@@ -104,7 +104,7 @@ describe("githubOAuthController", () => {
   it("rejects callbacks with mismatched CSRF nonce cookie", async () => {
     const state = jwt.sign(
       { sub: "user-1", nonce: "expected-nonce", redirectTo: "/profile", purpose: "github_link" },
-      JWT_SECRET,
+      OAUTH_STATE_SECRET,
       { expiresIn: "10m" },
     );
 
@@ -125,7 +125,7 @@ describe("githubOAuthController", () => {
   it("rejects linking a GitHub account already owned by another DevGrid user", async () => {
     const state = jwt.sign(
       { sub: "user-1", nonce: "nonce-1", redirectTo: "/profile", purpose: "github_link" },
-      JWT_SECRET,
+      OAUTH_STATE_SECRET,
       { expiresIn: "10m" },
     );
     prismaMock.user.findFirst.mockResolvedValue({ id: "other-user" });
@@ -157,7 +157,7 @@ describe("githubOAuthController", () => {
   it("stores verified GitHub login, id, and verified emails on valid callback and supports disconnect", async () => {
     const state = jwt.sign(
       { sub: "user-1", nonce: "nonce-2", redirectTo: "/path/projects/proj-1", purpose: "github_link" },
-      JWT_SECRET,
+      OAUTH_STATE_SECRET,
       { expiresIn: "10m" },
     );
     prismaMock.user.findFirst.mockResolvedValue(null);

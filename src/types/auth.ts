@@ -5,6 +5,7 @@ export type TokenUser = Pick<User, "id" | "role" | "state"> & {
 };
 
 export interface AccessTokenPayload {
+  typ: "access";
   sub: string;
   role: UserRole;
   sid: string;
@@ -13,6 +14,7 @@ export interface AccessTokenPayload {
 }
 
 export interface RefreshTokenPayload {
+  typ: "refresh";
   sub: string;
   sid: string;
 }

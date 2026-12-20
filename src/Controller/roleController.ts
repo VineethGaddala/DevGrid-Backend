@@ -1,6 +1,5 @@
 import "dotenv/config";
 import { Request, Response } from 'express';
-import { randomBytes } from 'crypto';
 import { UserState } from '../generated/prisma/client';
 import { generateAccessToken } from "../utils/tokenUtils";
 import { prisma } from "../lib/prisma";
@@ -11,10 +10,11 @@ import { syncProjectProgress } from "../services/projectProgressionService";
 export const selectRole = async (req: Request, res: Response) => {
     const { pathId } = req.body;
     const userId = req.user?.sub;
+    const sessionId = req.user?.sid;
 
     if (!pathId || typeof pathId !== 'string') return res.status(400).json({ message: 'Path ID is required.' });
 
-    if (!userId) return res.status(401).json({ message: 'User not authenticated.' });
+    if (!userId || !sessionId) return res.status(401).json({ message: 'User not authenticated.' });
 
 
     try {
@@ -100,9 +100,9 @@ export const selectRole = async (req: Request, res: Response) => {
             },
         });
 
-        if (!updatedUserWithProfile) return res.status(404).json({ message: 'User not found after update.' });
-
-        const sessionId = req.user?.sid || randomBytes(16).toString('hex');
+        if (!updatedUserWithProfile || !updatedUserWithProfile.isActive) {
+            return res.status(403).json({ message: 'Account is deactivated or unavailable.' });
+        }
 
         const accessToken = generateAccessToken(updatedUserWithProfile, sessionId);
         return res.status(200).json({
