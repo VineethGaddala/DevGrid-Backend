@@ -26,7 +26,7 @@ DevGrid helps students move beyond passive tutorial watching by pairing role-spe
 | --- | --- |
 | **Runtime & Framework** | Node.js, TypeScript, Express 5 (`express`) |
 | **Database & ORM** | PostgreSQL, Prisma 7 (`@prisma/client`, `@prisma/adapter-pg`, `prisma.config.ts`) |
-| **Auth & Security** | JWT (`15m` access tokens), httpOnly rotated `7d` refresh cookies (`jid`), SHA-256 + `bcryptjs`, GitHub OAuth |
+| **Auth & Security** | JWT (`HS256` `15m` access tokens with `typ` validation), httpOnly rotated `7d` refresh cookies (`jid`), `HMAC-SHA256` token digests (legacy `bcryptjs`), `Origin`/CSRF checks, Postgres rate limiting (`AuthRateLimit`), GitHub OAuth |
 | **AI & Agent Workflows** | Groq API via `@langchain/groq` & `@langchain/langgraph` (assessment generation/validation & AI code review) |
 | **Real-Time & Push** | Server-Sent Events (`sseHub`), Web Push (`web-push` with VAPID) |
 | **Validation & Testing** | `zod`, `vitest` |
@@ -36,10 +36,10 @@ DevGrid helps students move beyond passive tutorial watching by pairing role-spe
 ## Key Features
 
 - **Role & Specialization Discovery:** Public learning path browsing (`/paths`), role selection, and shared `LearningNode` / `PathNode` curriculum graphs that keep node content reusable across multiple specializations.
-- **JWT + Refresh Token Rotation:** Short-lived (`15m`) Bearer access tokens paired with `7d` `httpOnly` refresh cookies (`jid`), single-use token rotation with a `15s` multi-tab grace window, and an in-memory revocation cache.
-- **Source-Grounded 3-Stage Assessments:** Admins upload `.vtt` or `.srt` transcripts (`2 MB` JSON limit), generate and independently validate MCQs via Groq, review/approve questions, and publish banks (`>= 10` balanced questions per stage). Learners complete `EASY`, `MEDIUM`, and `ADVANCED` stages (`5` questions each, `4` required to pass) in fullscreen protected mode (`2` countable violations trigger stage failure and a `15`-minute cooldown).
-- **GitHub-Verified Project Submissions:** Learners link their GitHub account via OAuth, submit public repositories for `FS_0` / `FS_1` project nodes (max `5` versions, `60s` cooldown), and receive automated **authenticity risk scoring** (`LOW`/`MEDIUM`/`HIGH`) plus **LangGraph + Groq AI code review** for pilot projects.
-- **Durable PostgreSQL Outbox:** Guarantees reliable delivery of Web Push notifications, Groq assessment generation, GitHub authenticity checks, and AI code reviews inside the API process with immediate post-commit triggers, a 15-second fallback sweep, `5`-minute stale-lock recovery, and exponential backoff retries.
+- **JWT + Refresh Token Rotation:** Short-lived (`15m`) Bearer access tokens (`HS256` + `typ` claim check) paired with `7d` `httpOnly` refresh cookies (`jid`), single-use token rotation with a `3s` multi-tab grace window (`REFRESH_RACE_GRACE_MS = 3_000`), `tokenValidAfter` session invalidation, Postgres-hydrated in-memory revocation cache, `Origin` verification, and Postgres-backed rate limiting (`AuthRateLimit`).
+- **Source-Grounded 3-Stage Assessments:** Admins upload `.vtt` or `.srt` transcripts (`2 MB` JSON limit), generate and independently validate MCQs via Groq from contiguous chronological slices, review/approve questions (with optimistic `updatedAt` concurrency guards), and publish banks (`>= 10` balanced questions per stage). Learners complete `EASY`, `MEDIUM`, and `ADVANCED` stages (`5` questions each, `4` required to pass) in fullscreen protected mode (`2` countable violations trigger stage failure and a `15`-minute cooldown).
+- **GitHub-Verified Project Submissions:** Learners link their GitHub account via OAuth, submit public repositories for `FS_0` / `FS_1` project nodes (max `5` versions, `60s` cooldown, verified against `ownerId` and transactional user link state), and receive automated **authenticity risk scoring** (`LOW`/`MEDIUM`/`HIGH`) plus **LangGraph + Groq AI code review** for pilot projects.
+- **Durable PostgreSQL Outbox:** Guarantees reliable delivery of Web Push notifications, Groq assessment generation, GitHub authenticity checks, and AI code reviews inside the API process with immediate post-commit triggers, a `15`-second fallback sweep, `15`-minute stale-lock recovery, priority dispatching (`PUSH_NOTIFICATION` -> `PROJECT_AUTHENTICITY_CHECK` -> capped `PROJECT_AI_REVIEW` / `ASSESSMENT_GENERATION`), immediate permanent-failure handling, and exponential backoff retries.
 - **Role-Wide Peer Community & Real-Time Feeds:** Leaderboard, alumni directory, milestone activity feed, peer cheers, live Server-Sent Events (`/peers/stream`), and category-filtered in-app + browser Web Push notifications.
 - **Admin CMS & Review APIs:** Role-gated (`/admin/*`) endpoints for managing roles, paths, learning nodes, transcript banks, projects, submission approvals, and manual outbox execution.
 
@@ -107,7 +107,7 @@ erDiagram
 
 | Domain | Models |
 | --- | --- |
-| **Auth & Identity** | `User`, `StudentProfile`, `RefreshToken` |
+| **Auth & Security** | `User`, `StudentProfile`, `RefreshToken`, `AuthRateLimit` |
 | **Curriculum & Roadmap** | `Role`, `Path`, `LearningNode` (`LESSON` / `PROJECT`), `LearningResource`, `PathNode`, `UserPath`, `UserNodeProgress` |
 | **Assessments** | `ResourceAssessment`, `AssessmentAttempt`, `AssessmentStageAttempt`, `AssessmentIntegrityEvent` |
 | **Projects & Review** | `Project` (`FS_0` / `FS_1`), `UserProjectProgress`, `ProjectSubmission` |
@@ -119,10 +119,11 @@ erDiagram
 
 ## Key Engineering Decisions & Trade-offs
 
-- **Transactional PostgreSQL Outbox (`OutboxJob`) over Redis/BullMQ:** Enqueuing Web Push, Groq assessment generation, repo authenticity, and AI code reviews inside the same Prisma transaction as the domain write guarantees zero lost jobs without adding Redis or RabbitMQ infrastructure. *Trade-off:* 15-second polling introduces slight dispatch latency compared to an event-driven broker, mitigated by stale `lockedAt` recovery (`5` minutes) and exponential backoff retries.
-- **Refresh Token Pre-Hashing (`bcrypt(sha256(token))`) + 15s Rotation Grace Window:** Raw JWT refresh tokens exceed `bcrypt`'s 72-byte input limit, so tokens are pre-hashed with SHA-256 before bcrypt hashing. During rotation, a `15s` grace window (`REFRESH_RACE_GRACE_MS`) prevents false-positive token-reuse revocations when sibling browser tabs refresh concurrently, while a bounded in-memory revocation cache invalidates compromised/logged-out `15m` access tokens immediately without DB lookups on every request.
-- **Dual-Stage Source-Grounded Assessments:** Separating MCQ generation (`GROQ_GENERATION_MODEL`) from independent validation (`GROQ_VALIDATION_MODEL`) and requiring timestamped transcript evidence + admin approval prevents hallucinated or off-topic quiz items from reaching learners. *Trade-off:* Higher background LLM latency during authoring in exchange for verifiable assessment quality.
-- **Deterministic Authenticity Heuristics + LangGraph Code Review:** Separating deterministic GitHub checks (`PROJECT_AUTHENTICITY_CHECK`: owner match, fork divergence, commit author ratio, burst/bulk dumps, unlock timeline, leftover identity artifacts) from LLM rubric evaluation (`PROJECT_AI_REVIEW`: single-pass or map-reduce LangGraph pipeline) gives reviewers objective provenance signals alongside structured AI feedback, and degrades gracefully (`UNVERIFIED_UNAVAILABLE`) during GitHub outages unless `GITHUB_VERIFY_STRICT=true`.
+- **Transactional PostgreSQL Outbox (`OutboxJob`) over Redis/BullMQ:** Enqueuing Web Push, Groq assessment generation, repo authenticity, and AI code reviews inside the same Prisma transaction as the domain write guarantees zero lost jobs without adding Redis or RabbitMQ infrastructure. Priority dispatching drains fast push and authenticity checks ahead of up to `3` heavy LLM jobs per pass, with `15`-minute stale `lockedAt` recovery, exponential backoff retries, and non-retryable terminal error handling.
+- **Refresh Token HMAC Digests + `3s` Rotation Grace Window:** Raw JWT refresh tokens exceed `bcrypt`'s 72-byte input limit, so new tokens are stored as `HMAC-SHA256` digests (`hmac-sha256:...` with legacy `bcrypt` verification). During rotation, a `3s` grace window (`REFRESH_RACE_GRACE_MS = 3_000`) prevents false-positive token-reuse revocations when sibling tabs refresh concurrently, while `User.tokenValidAfter` and a Postgres-hydrated in-memory revocation cache invalidate compromised/logged-out `15m` access tokens immediately across restarts.
+- **PostgreSQL Rate Limiting (`AuthRateLimit`) over External Redis:** Sliding-window / fixed-window request limits across auth, project submission, admin retry, and assessment generation endpoints are stored atomically in PostgreSQL (`rateLimitService.ts`) with fail-open bounded in-memory fallbacks if Postgres is unreachable.
+- **Dual-Stage Source-Grounded Assessments:** Separating MCQ generation (`GROQ_GENERATION_MODEL`) from independent validation (`GROQ_VALIDATION_MODEL`) over contiguous chronological transcript batches (`60_000` chars) and requiring distinct options, timestamped evidence, and admin approval (`status` + `updatedAt` concurrency guards) prevents hallucinated or duplicate quiz items from reaching learners.
+- **Deterministic Authenticity Heuristics + LangGraph Code Review:** Separating deterministic GitHub checks (`PROJECT_AUTHENTICITY_CHECK`: OAuth `ownerId` + login match, strict commit `authorLogin` / `authorEmail` ownership across up to `100` commits, fork divergence, `EXTERNAL_REPO_CONTRIBUTORS`, burst/bulk dumps, unlock timeline, and whole-token identity artifact checks) from LLM rubric evaluation (`PROJECT_AI_REVIEW`: single-pass or map-reduce LangGraph pipeline with untrusted-metadata isolation and automatic `LOOKS_CLEAR` downgrade on unmet/unverified required rubric criteria) gives reviewers objective provenance signals alongside structured AI feedback, and degrades gracefully (`UNVERIFIED_UNAVAILABLE`) during GitHub outages unless `GITHUB_VERIFY_STRICT=true`.
 - **Shared `LearningNode` + `PathNode` Join Table:** Storing curriculum nodes once per `Role` and ordering them per specialization via `PathNode` eliminates duplicate node/assessment maintenance when multiple paths share foundational topics.
 
 ---
@@ -184,9 +185,11 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
 
    ```dotenv
    DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE"
-   JWT_SECRET="replace-with-a-long-random-secret"
-   JWT_REFRESH_SECRET="replace-with-a-different-long-random-secret"
    FRONTEND_URL="http://localhost:5173"
+   TRUST_PROXY="1"
+   JWT_SECRET="replace-with-a-long-random-32+-char-secret"
+   JWT_REFRESH_SECRET="replace-with-a-different-long-random-32+-char-secret"
+   REFRESH_TOKEN_SAMESITE="lax"
    ADMIN_REGISTRATION_KEY="optional-admin-signup-key"
 
    # GitHub OAuth & Repository Verification (from .env.example)
@@ -238,8 +241,10 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
 | `PORT` | No | `5000` | HTTP port for Express. |
 | `NODE_ENV` | No | — | Set to `production` behind HTTPS for `secure` cookies. |
 | `FRONTEND_URL` | No | `http://localhost:5173` | Comma-separated allowed CORS origins; first entry is used for GitHub OAuth redirects (`localhost:5173`, `127.0.0.1:5173`, `localhost:4173`, `127.0.0.1:4173` allowed by default). |
-| `JWT_SECRET` | Yes (prod) | Dev fallback | Signing secret for `15m` access tokens. |
-| `JWT_REFRESH_SECRET` | Yes (prod) | Dev fallback | Signing secret for `7d` refresh tokens. |
+| `TRUST_PROXY` | No | `1` | Express `trust proxy` setting for client IP extraction (`rateLimitMiddleware`). |
+| `JWT_SECRET` | Yes | Required (`>= 32` chars in prod) | Signing secret for `15m` access tokens (must differ from `JWT_REFRESH_SECRET` in production). |
+| `JWT_REFRESH_SECRET` | Yes | Required (`>= 32` chars in prod) | Signing secret for `7d` refresh tokens and `HMAC-SHA256` refresh token digests. |
+| `GITHUB_OAUTH_STATE_SECRET` | No | Derived via HMAC from `JWT_SECRET` | Optional domain-isolated secret for GitHub OAuth state JWTs. |
 | `REFRESH_TOKEN_SAMESITE` | No | `none` (prod) / `lax` (dev) | Cookie `SameSite` policy (`lax`, `strict`, `none`) for `jid`. |
 | `ADMIN_REGISTRATION_KEY` | No | — | Shared secret allowing `/auth/signup` with `adminKey` to create `ADMIN` users. |
 | `GROQ_API_KEY` | For AI features | — | Groq API key for assessment generation/validation and AI code review. |
@@ -284,7 +289,7 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
 
 ## Testing & Project Structure
 
-Run unit and service tests (covering auth/refresh rotation, GitHub OAuth, project validation/progression/authenticity/AI code review, transcript parsing, assessments, path library, and peers):
+Run Vitest unit and service tests (`24` suites across auth/refresh rotation, rate limiting, GitHub OAuth, project validation/progression/authenticity/AI code review, transcript parsing, assessments, path library, notification outbox, and peers):
 
 ```bash
 npm test
@@ -298,16 +303,16 @@ Backend/
 |- src/
 |  |- Controller/                    Auth, GitHub OAuth, learners, peers, assessments, projects & admin/*
 |  |- Routes/                        Express routers + /admin composition (index.ts)
-|  |- middlewares/                   verifyAccessToken & adminAuth guards
+|  |- middlewares/                   verifyAccessToken, adminAuth, and rateLimitMiddleware
 |  |- services/
 |  |  |- aiCodeReview/               LangGraph + Groq review pipeline & file selector
 |  |  |- repoAuthenticity/           GitHub repo authenticity heuristics & artifact scanner
-|  |  `- *.ts                        Assessments, Groq, GitHub API, nodes, peers, notifications, outboxRunner, SSE
+|  |  `- *.ts                        Assessments, Groq, GitHub API, nodes, peers, notifications, outboxRunner, rateLimitService, SSE
 |  |- scripts/                       seedProjects.ts & resetProjectSubmissions.ts
 |  |- lib/prisma.ts                  Shared PrismaPg client
 |  |- types/                         TypeScript contracts
-|  |- utils/tokenUtils.ts            JWT signing, cookie helpers, revocation cache
+|  |- utils/                         tokenUtils.ts (JWT/cookies/revocation) & originUtils.ts (CSRF origin checks)
 |  `- index.ts                       HTTP API & outbox runner entry point
-|- .env.example                      GitHub OAuth & verification template
+|- .env.example                      Core auth, GitHub OAuth & verification template
 `- package.json                      Scripts & dependencies
 ```

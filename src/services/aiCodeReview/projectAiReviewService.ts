@@ -11,6 +11,14 @@ import type { AiCodeReviewReport } from "./reviewSchemas";
 import { AuthenticityReportSchema } from "../repoAuthenticity/authenticitySchemas";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
+const PROCESSING_STALE_MS = 15 * 60 * 1000;
+
+export class NonRetryableAiReviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryableAiReviewError";
+  }
+}
 
 const asStringArray = (value: Prisma.JsonValue): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
@@ -89,10 +97,14 @@ export const processProjectAiReview = async (
     return;
   }
 
+  const staleThreshold = new Date(Date.now() - PROCESSING_STALE_MS);
   const claimed = await db.projectSubmission.updateMany({
     where: {
       id: submission.id,
-      aiReviewStatus: { in: ["QUEUED", "FAILED", "PROCESSING"] },
+      OR: [
+        { aiReviewStatus: { in: ["QUEUED", "FAILED"] } },
+        { aiReviewStatus: "PROCESSING", updatedAt: { lt: staleThreshold } },
+      ],
     },
     data: {
       aiReviewStatus: "PROCESSING",
@@ -200,5 +212,6 @@ export const processProjectAiReview = async (
         aiReviewError: message.slice(0, 2000),
       },
     });
+    throw new NonRetryableAiReviewError(message);
   }
 };

@@ -611,11 +611,11 @@ export const fetchGitHubRepoCommits = async (
   owner: string,
   repo: string,
   ref: string,
-  perPage = 30,
+  perPage = 100,
   httpClient: GitHubHttpClient = defaultHttpClient,
 ): Promise<GitHubCommitSummary[]> => {
   assertSafeOwnerRepo(owner, repo);
-  const clampedPerPage = Math.max(1, Math.min(30, Math.trunc(perPage)));
+  const clampedPerPage = Math.max(1, Math.min(100, Math.trunc(perPage)));
   const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(ref)}&per_page=${clampedPerPage}`;
 
   try {
@@ -703,6 +703,39 @@ export const fetchGitHubCommitDetail = async (
       totalChanges,
       filesChanged,
     };
+  } catch {
+    return null;
+  }
+};
+
+export interface GitHubContributorSummary {
+  login: string;
+  contributions: number;
+}
+
+export const fetchGitHubRepoContributors = async (
+  owner: string,
+  repo: string,
+  httpClient: GitHubHttpClient = defaultHttpClient,
+): Promise<GitHubContributorSummary[] | null> => {
+  assertSafeOwnerRepo(owner, repo);
+  const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=30`;
+  try {
+    const response = await httpClient.get<Array<{ login?: string; contributions?: number; type?: string }>>(endpoint, {
+      headers: githubHeaders(),
+      timeout: 6_000,
+      maxRedirects: 0,
+      maxContentLength: 512 * 1024,
+    });
+    if (!Array.isArray(response.data)) return null;
+    return response.data
+      .filter((item): item is { login: string; contributions?: number; type?: string } =>
+        typeof item?.login === "string" && Boolean(item.login.trim()) && item.type !== "Bot",
+      )
+      .map((item) => ({
+        login: item.login.trim(),
+        contributions: typeof item.contributions === "number" && Number.isFinite(item.contributions) ? item.contributions : 0,
+      }));
   } catch {
     return null;
   }

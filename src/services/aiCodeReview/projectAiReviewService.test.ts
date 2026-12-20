@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AiReviewRequestError } from "./reviewGraph";
-import { processProjectAiReview } from "./projectAiReviewService";
+import { NonRetryableAiReviewError, processProjectAiReview } from "./projectAiReviewService";
 import type { AiCodeReviewReport } from "./reviewSchemas";
 
 const SHA = "e".repeat(40);
@@ -161,6 +161,27 @@ describe("processProjectAiReview", () => {
     expect(db.projectSubmission.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ aiReviewStatus: "QUEUED" }),
+      }),
+    );
+  });
+
+  it("marks status FAILED and throws NonRetryableAiReviewError on permanent failure", async () => {
+    const db = {
+      projectSubmission: {
+        findUnique: vi.fn().mockResolvedValue(makeSubmission()),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn(),
+      },
+    };
+    const runGraph = vi.fn().mockRejectedValue(new AiReviewRequestError("Invalid schema response", false, 400));
+
+    await expect(
+      processProjectAiReview({ submissionId: "sub-1" }, { db: db as never, runGraph }),
+    ).rejects.toBeInstanceOf(NonRetryableAiReviewError);
+
+    expect(db.projectSubmission.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ aiReviewStatus: "FAILED" }),
       }),
     );
   });

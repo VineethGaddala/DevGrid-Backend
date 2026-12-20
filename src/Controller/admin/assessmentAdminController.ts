@@ -40,23 +40,36 @@ export const listPathAssessments = async (req: Request, res: Response) => {
     select: { id: true, title: true, ...pathNodesInclude },
   });
   if (!path) return sendError(res, 404, "Learning path not found.", "PATH_NOT_FOUND");
-  const generationJobs = await prisma.outboxJob.findMany({
-    where: { type: "ASSESSMENT_GENERATION" },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-    select: { id: true, status: true, attempts: true, maxAttempts: true, lastError: true, availableAt: true, lockedAt: true, payload: true },
-  });
+  const nodes = toLearningNodes(path.pathNodes).filter((node) => node.nodeType === "LESSON");
+  const resourceIds = nodes.flatMap((node) => node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => resource.id));
+  const assessments = resourceIds.length
+    ? await prisma.resourceAssessment.findMany({ where: { resourceId: { in: resourceIds } } })
+    : [];
+  const assessmentIds = assessments.map((assessment) => assessment.id);
+  const generationJobs = assessmentIds.length
+    ? await prisma.$queryRaw<Array<{
+        id: string;
+        status: string;
+        attempts: number;
+        maxAttempts: number;
+        lastError: string | null;
+        availableAt: Date;
+        lockedAt: Date | null;
+        payload: Prisma.JsonValue;
+      }>>`
+        SELECT "id", "status", "attempts", "maxAttempts", "lastError", "availableAt", "lockedAt", "payload"
+        FROM "OutboxJob"
+        WHERE "type" = 'ASSESSMENT_GENERATION'
+          AND ("payload"->>'assessmentId') IN (${Prisma.join(assessmentIds)})
+        ORDER BY "createdAt" DESC
+      `
+    : [];
   const jobByAssessmentId = new Map<string, typeof generationJobs[number]>();
   for (const job of generationJobs) {
     const payload = job.payload && typeof job.payload === "object" && !Array.isArray(job.payload) ? job.payload : null;
     const candidateId = payload && "assessmentId" in payload ? payload.assessmentId : null;
     if (typeof candidateId === "string" && !jobByAssessmentId.has(candidateId)) jobByAssessmentId.set(candidateId, job);
   }
-  const nodes = toLearningNodes(path.pathNodes).filter((node) => node.nodeType === "LESSON");
-  const resourceIds = nodes.flatMap((node) => node.resources.filter((resource) => resource.type === "VIDEO").map((resource) => resource.id));
-  const assessments = resourceIds.length
-    ? await prisma.resourceAssessment.findMany({ where: { resourceId: { in: resourceIds } } })
-    : [];
   const assessmentByResource = new Map(assessments.map((assessment) => [assessment.resourceId, assessment]));
   return res.json({
     path: { id: path.id, title: path.title },
@@ -278,10 +291,17 @@ export const updateQuestion = async (req: Request, res: Response) => {
   );
   if (issues.length) return sendError(res, 422, "Question data is invalid.", "INVALID_QUESTION", { issues });
   bank[index] = updated;
-  await prisma.resourceAssessment.update({
-    where: { id: assessment.id },
+  const saved = await prisma.resourceAssessment.updateMany({
+    where: {
+      id: assessment.id,
+      status: { notIn: ["PUBLISHED", "GENERATION_QUEUED", "GENERATING"] },
+      updatedAt: assessment.updatedAt,
+    },
     data: { questionBankJson: inputJson(bank), status: "REVIEW_REQUIRED" },
   });
+  if (!saved.count) {
+    return sendError(res, 409, "Assessment changed concurrently; reload and retry.", "CONCURRENT_MODIFICATION");
+  }
   return res.json({ question: updated });
 };
 
@@ -308,10 +328,17 @@ export const approveQuestion = async (req: Request, res: Response) => {
   const issues = validateQuestionStructure(candidate, normalizeTechnologyNames(assessment.nodeTechnologies), asTranscriptSections(assessment.transcriptSectionsJson), true);
   if (issues.length) return sendError(res, 422, "Question is not ready for approval.", "QUESTION_NOT_APPROVABLE", { issues });
   bank[index] = candidate;
-  await prisma.resourceAssessment.update({
-    where: { id: assessment.id },
+  const saved = await prisma.resourceAssessment.updateMany({
+    where: {
+      id: assessment.id,
+      status: { notIn: ["PUBLISHED", "GENERATION_QUEUED", "GENERATING"] },
+      updatedAt: assessment.updatedAt,
+    },
     data: { questionBankJson: inputJson(bank), status: "REVIEW_REQUIRED" },
   });
+  if (!saved.count) {
+    return sendError(res, 409, "Assessment changed concurrently; reload and retry.", "CONCURRENT_MODIFICATION");
+  }
   return res.json({ question: candidate });
 };
 
@@ -327,26 +354,45 @@ export const approveAllQuestions = async (req: Request, res: Response) => {
   const bank = asQuestionBank(assessment.questionBankJson);
   if (!bank.length) return sendError(res, 422, "There are no questions to approve.", "QUESTION_BANK_EMPTY");
   const reviewedAt = new Date().toISOString();
-  const candidates = bank.map((question) => ({
-    ...question,
-    adminReview: {
-      ...question.adminReview,
-      status: "APPROVED" as const,
-      editedAt: question.adminReview?.editedAt ?? reviewedAt,
-      reviewedById: userId,
-    },
-  }));
   const technologies = normalizeTechnologyNames(assessment.nodeTechnologies);
   const sections = asTranscriptSections(assessment.transcriptSectionsJson);
-  const issues = candidates.flatMap((question) => validateQuestionStructure(question, technologies, sections, true));
+  let approvedCount = 0;
+  const candidates = bank.map((question) => {
+    if (question.adminReview?.status === "REJECTED" || question.aiValidation?.status !== "PASSED") {
+      return question;
+    }
+    approvedCount += 1;
+    return {
+      ...question,
+      adminReview: {
+        ...question.adminReview,
+        status: "APPROVED" as const,
+        editedAt: question.adminReview?.editedAt ?? reviewedAt,
+        reviewedById: userId,
+      },
+    };
+  });
+  if (!approvedCount) {
+    return sendError(res, 422, "No eligible AI-validated questions are available to approve.", "QUESTION_BANK_NOT_APPROVABLE");
+  }
+  const issues = candidates
+    .filter((question) => question.adminReview?.status === "APPROVED")
+    .flatMap((question) => validateQuestionStructure(question, technologies, sections, true));
   if (issues.length) {
     return sendError(res, 422, "Some questions are not ready for approval.", "QUESTION_BANK_NOT_APPROVABLE", { issues });
   }
-  await prisma.resourceAssessment.update({
-    where: { id: assessment.id },
+  const saved = await prisma.resourceAssessment.updateMany({
+    where: {
+      id: assessment.id,
+      status: { notIn: ["PUBLISHED", "GENERATION_QUEUED", "GENERATING"] },
+      updatedAt: assessment.updatedAt,
+    },
     data: { questionBankJson: inputJson(candidates), status: "REVIEW_REQUIRED" },
   });
-  return res.json({ approvedCount: candidates.length, reviewedAt });
+  if (!saved.count) {
+    return sendError(res, 409, "Assessment changed concurrently; reload and retry.", "CONCURRENT_MODIFICATION");
+  }
+  return res.json({ approvedCount, reviewedAt });
 };
 
 export const rejectQuestion = async (req: Request, res: Response) => {
@@ -365,10 +411,17 @@ export const rejectQuestion = async (req: Request, res: Response) => {
     adminReview: { ...question.adminReview, status: "REJECTED" as const, reviewedById: userId },
   };
   bank[index] = rejected;
-  await prisma.resourceAssessment.update({
-    where: { id: assessment.id },
+  const saved = await prisma.resourceAssessment.updateMany({
+    where: {
+      id: assessment.id,
+      status: { notIn: ["PUBLISHED", "GENERATION_QUEUED", "GENERATING"] },
+      updatedAt: assessment.updatedAt,
+    },
     data: { questionBankJson: inputJson(bank), status: "REVIEW_REQUIRED" },
   });
+  if (!saved.count) {
+    return sendError(res, 409, "Assessment changed concurrently; reload and retry.", "CONCURRENT_MODIFICATION");
+  }
   return res.json({ question: rejected });
 };
 

@@ -834,7 +834,7 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
           type: "PROJECT",
           title: `Project approved: ${submission.project.title}`,
           body: decisionNote || "Your project submission was approved and your learning-path progress has been updated.",
-          targetUrl: `/projects/${submission.project.id}`,
+          targetUrl: `/path/projects/${submission.project.id}`,
           data: {
             projectId: submission.project.id,
             submissionId: submission.id,
@@ -848,7 +848,7 @@ export const reviewProjectSubmission = async (req: Request, res: Response) => {
           type: "PROJECT",
           title: `Changes requested: ${submission.project.title}`,
           body: decisionNote,
-          targetUrl: `/projects/${submission.project.id}`,
+          targetUrl: `/path/projects/${submission.project.id}`,
           data: {
             projectId: submission.project.id,
             submissionId: submission.id,

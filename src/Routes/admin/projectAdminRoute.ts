@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { adminRetryRateLimiter } from "../../middlewares/rateLimitMiddleware";
 import {
   createProject,
   deleteProject,
@@ -16,8 +17,8 @@ const router = Router();
 router.get("/", listProjects);
 router.post("/", createProject);
 router.get("/submissions", listProjectSubmissions);
-router.post("/submissions/:submissionId/ai-review/retry", retryProjectSubmissionAiReview);
-router.post("/submissions/:submissionId/authenticity/retry", retryProjectSubmissionAuthenticity);
+router.post("/submissions/:submissionId/ai-review/retry", adminRetryRateLimiter, retryProjectSubmissionAiReview);
+router.post("/submissions/:submissionId/authenticity/retry", adminRetryRateLimiter, retryProjectSubmissionAuthenticity);
 router.patch("/submissions/:submissionId/review", reviewProjectSubmission);
 router.get("/:id", getProjectById);
 router.put("/:id", updateProject);

@@ -35,29 +35,44 @@ const IGNORED_GITHUB_OWNERS = new Set([
 
 const normalizeToken = (value: string) => value.trim().toLowerCase();
 
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const containsWholeToken = (haystackLower: string, tokenLower: string): boolean => {
+  if (!tokenLower) return false;
+  const pattern = new RegExp(`(^|[^a-z0-9_-])${escapeRegex(tokenLower)}([^a-z0-9_-]|$)`, "i");
+  return pattern.test(haystackLower);
+};
+
 const matchesStudentIdentity = (candidate: string, ctx: ArtifactScanContext): boolean => {
   const lower = normalizeToken(candidate);
   if (!lower) return true;
-  if (lower.includes(ctx.expectedGitHubLogin.toLowerCase())) return true;
+  if (containsWholeToken(lower, ctx.expectedGitHubLogin.toLowerCase())) return true;
+
   for (const email of ctx.verifiedEmails) {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) continue;
     if (lower.includes(cleanEmail)) return true;
     const localPart = cleanEmail.split("@")[0];
-    if (localPart && localPart.length >= 4 && lower.includes(localPart)) return true;
+    if (localPart && localPart.length >= 5 && containsWholeToken(lower, localPart)) return true;
   }
+
   if (ctx.studentFullName) {
-    const parts = ctx.studentFullName
-      .toLowerCase()
+    const fullNormalized = ctx.studentFullName.trim().toLowerCase().replace(/\s+/g, " ");
+    if (fullNormalized.length >= 4 && containsWholeToken(lower, fullNormalized)) return true;
+
+    const parts = fullNormalized
       .split(/\s+/)
       .filter((part) => part.length >= 3);
-    if (parts.some((part) => lower.includes(part))) return true;
+    if (parts.length >= 2) {
+      const matchedCount = parts.filter((part) => containsWholeToken(lower, part)).length;
+      if (matchedCount >= 2) return true;
+    }
   }
   return false;
 };
 
 const extractGitHubRepoOwner = (urlValue: string): string | null => {
-  const match = /github\.com\/([a-zA-Z0-9-]+)\/[a-zA-Z0-9._-]+/i.exec(urlValue);
+  const match = /github\.com\/([a-zA-Z0-9._-]+)\/[a-zA-Z0-9._-]+/i.exec(urlValue);
   if (!match?.[1]) return null;
   const owner = match[1].toLowerCase();
   if (IGNORED_GITHUB_OWNERS.has(owner)) return null;
@@ -172,7 +187,7 @@ const scanReadmeFile = (
 ): IdentityArtifactMatch[] => {
   const matches: IdentityArtifactMatch[] = [];
   const seenOwners = new Set<string>();
-  const urlPattern = /https?:\/\/(?:www\.)?github\.com\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9._-]+)/gi;
+  const urlPattern = /https?:\/\/(?:www\.)?github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)/gi;
   let execResult: RegExpExecArray | null;
 
   while ((execResult = urlPattern.exec(content)) !== null) {

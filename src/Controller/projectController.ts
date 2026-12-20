@@ -333,9 +333,57 @@ export const submitProject = async (req: Request, res: Response) => {
     }
 
     const repoSnapshot = await verifyAndFetchGitHubRepoSnapshot(parsedRepo.canonicalUrl);
+    const snapshotOwnerId = typeof repoSnapshot.metadata?.ownerId === "string" ? repoSnapshot.metadata.ownerId : null;
+    if (
+      submitter?.githubId
+      && snapshotOwnerId
+      && snapshotOwnerId !== submitter.githubId
+    ) {
+      return sendError(
+        res,
+        422,
+        `Repository owner ID does not match your connected GitHub account (@${submitter.githubLogin}).`,
+        "REPO_OWNER_MISMATCH",
+        {
+          expectedOwner: submitter.githubLogin,
+          receivedOwner: parsedRepo.owner,
+        },
+      );
+    }
 
     const created = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "UserProjectProgress" WHERE "id" = ${entry.progressId} FOR UPDATE`;
+
+      if ("user" in tx && tx.user && typeof tx.user.findUnique === "function") {
+        const latestSubmitter = await tx.user.findUnique({
+          where: { id: userId },
+          select: { githubId: true, githubLogin: true },
+        });
+        if (requireGitHubOAuth && (!latestSubmitter?.githubId || !latestSubmitter?.githubLogin)) {
+          throw new SubmissionStateError(
+            422,
+            "Connect your GitHub account via OAuth before submitting a project repository.",
+            "GITHUB_ACCOUNT_REQUIRED",
+          );
+        }
+        if (
+          latestSubmitter?.githubLogin
+          && repoSnapshot.owner.toLowerCase() !== latestSubmitter.githubLogin.toLowerCase()
+        ) {
+          throw new SubmissionStateError(
+            422,
+            `Repository owner @${repoSnapshot.owner} does not match your connected GitHub account @${latestSubmitter.githubLogin}.`,
+            "REPO_OWNER_MISMATCH",
+          );
+        }
+        if (latestSubmitter?.githubId && snapshotOwnerId && snapshotOwnerId !== latestSubmitter.githubId) {
+          throw new SubmissionStateError(
+            422,
+            `Repository owner ID does not match your connected GitHub account (@${latestSubmitter.githubLogin}).`,
+            "REPO_OWNER_MISMATCH",
+          );
+        }
+      }
 
       const currentProgress = await tx.userProjectProgress.findUniqueOrThrow({
         where: { id: entry.progressId },

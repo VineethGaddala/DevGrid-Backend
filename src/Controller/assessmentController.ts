@@ -163,16 +163,33 @@ export const startAssessmentStage = async (req: Request, res: Response) => {
     });
   }
   if (!attempt) {
-    attempt = await prisma.assessmentAttempt.create({
-      data: {
-        userId,
-        userPathId: userPath.id,
-        nodeProgressId: progress.id,
-        resourceAssessmentId: assessment.id,
-        bankRevision: assessment.bankRevision,
-      },
-      include: { stageAttempts: true },
-    });
+    try {
+      attempt = await prisma.assessmentAttempt.create({
+        data: {
+          userId,
+          userPathId: userPath.id,
+          nodeProgressId: progress.id,
+          resourceAssessmentId: assessment.id,
+          bankRevision: assessment.bankRevision,
+        },
+        include: { stageAttempts: true },
+      });
+    } catch (error: unknown) {
+      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+        attempt = await prisma.assessmentAttempt.findUniqueOrThrow({
+          where: {
+            userPathId_nodeProgressId_resourceAssessmentId: {
+              userPathId: userPath.id,
+              nodeProgressId: progress.id,
+              resourceAssessmentId: assessment.id,
+            },
+          },
+          include: { stageAttempts: { orderBy: { startedAt: "asc" } } },
+        });
+      } else {
+        throw error;
+      }
+    }
   }
   const activeStage = attempt.stageAttempts.find((stage) => stage.status === "IN_PROGRESS");
   if (activeStage) {

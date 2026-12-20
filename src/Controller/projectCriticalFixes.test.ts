@@ -232,6 +232,12 @@ describe("critical and medium severity fixes", () => {
 
     expect(res.statusCode).toBe(200);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(createNotificationMock).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        targetUrl: `/path/projects/${UUID_2}`,
+      }),
+    );
     expect(getPeerContextByUserPathIdMock).toHaveBeenCalledWith(tx, "up-mern");
     expect(recordProgressPeerEffectsMock).toHaveBeenCalledWith(
       tx,
@@ -939,5 +945,92 @@ describe("critical and medium severity fixes", () => {
       projectId: UUID_2,
       commitSha: sha,
     });
+  });
+
+  it("submitProject blocks snapshot ownerId mismatch and concurrent GitHub OAuth disconnect inside transaction", async () => {
+    prismaMock.userPath.findFirst.mockResolvedValue({
+      id: "up-1",
+      path: { id: UUID_1, title: "MERN", pathNodes: [] },
+    });
+    loadOrSyncUserPathProgressMock.mockResolvedValue({
+      items: [
+        {
+          nodeId: UUID_2,
+          progressId: "prog-1",
+          status: "NOT_SUBMITTED",
+          latestSubmission: null,
+          project: { id: UUID_3, isAiReviewPilot: false },
+        },
+      ],
+    });
+
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      githubId: "999",
+      githubLogin: "alice-dev",
+    });
+    verifyRepoMock.mockResolvedValueOnce({
+      canonicalUrl: "https://github.com/alice-dev/repo",
+      owner: "alice-dev",
+      repo: "repo",
+      branchName: "main",
+      commitSha: "b".repeat(40),
+      verificationStatus: "VERIFIED",
+      metadata: { ownerId: "111" },
+    });
+
+    const ownerIdMismatchRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/alice-dev/repo" },
+      } as unknown as Request,
+      ownerIdMismatchRes,
+    );
+    expect(ownerIdMismatchRes.statusCode).toBe(422);
+    expect(ownerIdMismatchRes.body.code).toBe("REPO_OWNER_MISMATCH");
+
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      githubId: "999",
+      githubLogin: "alice-dev",
+    });
+    verifyRepoMock.mockResolvedValueOnce({
+      canonicalUrl: "https://github.com/alice-dev/repo",
+      owner: "alice-dev",
+      repo: "repo",
+      branchName: "main",
+      commitSha: "b".repeat(40),
+      verificationStatus: "VERIFIED",
+      metadata: { ownerId: "999" },
+    });
+    const txDisconnected = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: "prog-1" }]),
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ githubId: null, githubLogin: null }),
+      },
+      userProjectProgress: {
+        findUniqueOrThrow: vi.fn(),
+        update: vi.fn(),
+      },
+      projectSubmission: {
+        create: vi.fn(),
+      },
+    };
+    prismaMock.$transaction.mockImplementationOnce(async (cb: (client: typeof txDisconnected) => Promise<unknown>) =>
+      cb(txDisconnected),
+    );
+
+    const txDisconnectRes = createMockResponse();
+    await submitProject(
+      {
+        user: { sub: "student-1" },
+        params: { projectId: UUID_3 },
+        body: { repositoryUrl: "https://github.com/alice-dev/repo" },
+      } as unknown as Request,
+      txDisconnectRes,
+    );
+    expect(txDisconnectRes.statusCode).toBe(422);
+    expect(txDisconnectRes.body.code).toBe("GITHUB_ACCOUNT_REQUIRED");
+    expect(txDisconnected.projectSubmission.create).not.toHaveBeenCalled();
   });
 });

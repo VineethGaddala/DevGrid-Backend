@@ -65,7 +65,7 @@ const IGNORED_EXTENSIONS = new Set([
   ".lock",
 ]);
 
-const MAX_BLOB_SIZE_BYTES = 500_000; //5 MB size
+const MAX_BLOB_SIZE_BYTES = 500_000; // 500 KB max blob size
 
 export type FileBucket = "MANIFEST_CI_DOCS" | "BACKEND" | "FRONTEND" | "TESTS" | "OTHER" | "DEPRIORITIZED";
 
@@ -112,8 +112,8 @@ export const classifyRepoPath = (
 ): { bucket: FileBucket; score: number } => {
   const lower = filePath.toLowerCase();
   const base = lower.split("/").pop() ?? lower;
-  const prioritizeTests = options.prioritizeTests ?? false;
-  const prioritizeCi = options.prioritizeCi ?? false;
+  const prioritizeTests = options.prioritizeTests ?? true;
+  const prioritizeCi = options.prioritizeCi ?? true;
 
   if (lower.startsWith(".github/workflows/")) {
     return prioritizeCi
@@ -155,6 +155,20 @@ export const classifyRepoPath = (
       : { bucket: "DEPRIORITIZED", score: 10 };
   }
 
+  // Frontend files (checked before backend keywords so frontend/src/api/* stays FRONTEND)
+  if (
+    /\.(tsx|jsx|vue|svelte)$/i.test(lower)
+    || /(^|\/)(frontend|client)(\/|$)/i.test(lower)
+    || /(^|\/)(pages|components|views|hooks|store|context)(\/|$)/i.test(lower)
+    || base === "index.html"
+  ) {
+    let score = 55;
+    if (/(app|main|router|routes)\.(tsx|jsx|ts|js)$/i.test(lower)) score += 22;
+    if (/pages?\//i.test(lower)) score += 15;
+    if (/auth|login|api|service/i.test(lower)) score += 12;
+    return { bucket: "FRONTEND", score };
+  }
+
   // Backend files
   if (
     /(^|\/)(backend|server|api|routes?|controllers?|services?|models?|middlewares?|validators?|schemas?|db|prisma|migrations)(\/|$)/i.test(
@@ -167,19 +181,6 @@ export const classifyRepoPath = (
     if (/route|controller|service|model|schema/i.test(lower)) score += 18;
     if (/^(backend\/src\/|server\/|src\/)?(index|app|server)\.(ts|js|py)$/i.test(lower)) score += 20;
     return { bucket: "BACKEND", score };
-  }
-
-  // Frontend files
-  if (
-    /\.(tsx|jsx|vue|svelte)$/i.test(lower)
-    || /(^|\/)(frontend|client|pages|components|views|hooks|store|context)(\/|$)/i.test(lower)
-    || base === "index.html"
-  ) {
-    let score = 55;
-    if (/(app|main|router|routes)\.(tsx|jsx|ts|js)$/i.test(lower)) score += 22;
-    if (/pages?\//i.test(lower)) score += 15;
-    if (/auth|login|api|service/i.test(lower)) score += 12;
-    return { bucket: "FRONTEND", score };
   }
 
   // Other source/config files

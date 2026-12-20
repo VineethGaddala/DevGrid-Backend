@@ -6,9 +6,9 @@ import type { NotificationInput } from "../types/notification";
 import { processAssessmentGeneration } from "./assessmentGenerationService";
 import { GroqRequestError } from "./groqAssessmentService";
 import { AiReviewRequestError } from "./aiCodeReview/reviewGraph";
-import { processProjectAiReview } from "./aiCodeReview/projectAiReviewService";
+import { NonRetryableAiReviewError, processProjectAiReview } from "./aiCodeReview/projectAiReviewService";
 import { GitHubFetchError } from "./githubRepoService";
-import { processProjectAuthenticityCheck } from "./repoAuthenticity/projectAuthenticityService";
+import { NonRetryableAuthenticityError, processProjectAuthenticityCheck } from "./repoAuthenticity/projectAuthenticityService";
 
 export const createNotificationWithOutbox = async (db: DatabaseClient, input: NotificationInput) => {
   const notification = await db.notification.create({
@@ -155,7 +155,7 @@ const handleOutboxJob = async (type: string, payload: Prisma.JsonValue) => {
     return;
   }
   if (type === "PROJECT_AI_REVIEW") {
-    await processProjectAiReview(parsed); 
+    await processProjectAiReview(parsed);
     return;
   }
   if (type === "PROJECT_AUTHENTICITY_CHECK") {
@@ -165,25 +165,70 @@ const handleOutboxJob = async (type: string, payload: Prisma.JsonValue) => {
   throw new Error(`Unsupported outbox job type: ${type}`);
 };
 
+const markRelatedResourcesFailed = async (
+  type: string,
+  payload: Prisma.JsonValue,
+  message: string,
+) => {
+  const parsed = parsePayload(payload);
+  if (type === "ASSESSMENT_GENERATION" && typeof parsed.assessmentId === "string") {
+    await prisma.resourceAssessment.updateMany({
+      where: { id: parsed.assessmentId, status: { in: ["GENERATION_QUEUED", "GENERATING"] } },
+      data: { status: "FAILED", generationError: message.slice(0, 1000) },
+    });
+  } else if (type === "PROJECT_AI_REVIEW" && typeof parsed.submissionId === "string") {
+    await prisma.projectSubmission.updateMany({
+      where: { id: parsed.submissionId, aiReviewStatus: { in: ["QUEUED", "PROCESSING"] } },
+      data: { aiReviewStatus: "FAILED", aiReviewError: message.slice(0, 1000) },
+    });
+  } else if (type === "PROJECT_AUTHENTICITY_CHECK" && typeof parsed.submissionId === "string") {
+    await prisma.projectSubmission.updateMany({
+      where: { id: parsed.submissionId, authenticityStatus: { in: ["QUEUED", "PROCESSING"] } },
+      data: { authenticityStatus: "FAILED", authenticityError: message.slice(0, 1000) },
+    });
+  }
+};
+
+const STALE_LOCK_MS = 15 * 60 * 1000;
+
 export const processOutboxBatch = async (batchSize = 20) => {
-  const staleLock = new Date(Date.now() - 5 * 60 * 1000);
+  const staleLock = new Date(Date.now() - STALE_LOCK_MS);
   await prisma.outboxJob.updateMany({
     where: { status: "PROCESSING", lockedAt: { lt: staleLock } },
     data: { status: "PENDING", lockedAt: null },
   });
 
-  const jobs = await prisma.outboxJob.findMany({
-    where: { status: "PENDING", availableAt: { lte: new Date() } },
-    orderBy: { createdAt: "asc" },
-    take: Math.max(1, Math.trunc(batchSize)),
-    select: {
-      id: true,
-      type: true,
-      payload: true,
-      attempts: true,
-      maxAttempts: true,
-    },
-  });
+  const now = new Date();
+  const clampedBatchSize = Math.max(1, Math.trunc(batchSize));
+
+  // Prioritize fast jobs (push notifications, then authenticity checks) ahead of heavy LLM jobs
+  // so notifications aren't starved and authenticity runs before AI code review.
+  const [pushJobs, authenticityJobs, llmJobs] = await Promise.all([
+    prisma.outboxJob.findMany({
+      where: { status: "PENDING", availableAt: { lte: now }, type: "PUSH_NOTIFICATION" },
+      orderBy: { createdAt: "asc" },
+      take: clampedBatchSize,
+      select: { id: true, type: true, payload: true, attempts: true, maxAttempts: true },
+    }),
+    prisma.outboxJob.findMany({
+      where: { status: "PENDING", availableAt: { lte: now }, type: "PROJECT_AUTHENTICITY_CHECK" },
+      orderBy: { createdAt: "asc" },
+      take: clampedBatchSize,
+      select: { id: true, type: true, payload: true, attempts: true, maxAttempts: true },
+    }),
+    prisma.outboxJob.findMany({
+      where: {
+        status: "PENDING",
+        availableAt: { lte: now },
+        type: { in: ["PROJECT_AI_REVIEW", "ASSESSMENT_GENERATION"] },
+      },
+      orderBy: [{ type: "desc" }, { createdAt: "asc" }], // PROJECT_AI_REVIEW before ASSESSMENT_GENERATION
+      take: Math.max(1, Math.min(3, clampedBatchSize)),
+      select: { id: true, type: true, payload: true, attempts: true, maxAttempts: true },
+    }),
+  ]);
+
+  const jobs = [...pushJobs, ...authenticityJobs, ...llmJobs];
 
   for (const job of jobs) {
     const claimed = await prisma.outboxJob.updateMany({
@@ -203,6 +248,18 @@ export const processOutboxBatch = async (batchSize = 20) => {
         data: { status: "COMPLETED", lockedAt: null },
       });
     } catch (error: unknown) {
+      if (error instanceof NonRetryableAiReviewError || error instanceof NonRetryableAuthenticityError) {
+        await prisma.outboxJob.update({
+          where: { id: job.id },
+          data: {
+            status: "FAILED",
+            lockedAt: null,
+            lastError: error.message.slice(0, 1000),
+          },
+        });
+        continue;
+      }
+
       const retryableProviderError =
         (error instanceof GroqRequestError && error.retryable)
         || (error instanceof AiReviewRequestError && error.retryable)
@@ -215,42 +272,20 @@ export const processOutboxBatch = async (batchSize = 20) => {
           data: {
             status: failed ? "FAILED" : "PENDING",
             availableAt: new Date(Date.now() + (error.retryAfterMs ?? Math.min(60, 2 ** attempts) * 60 * 1000)),
-            lockedAt: null, lastError: error.message.slice(0, 1000),
+            lockedAt: null,
+            lastError: error.message.slice(0, 1000),
           },
         });
-        if (failed && job.type === "ASSESSMENT_GENERATION") {
-          const parsed = parsePayload(job.payload);
-          if (typeof parsed.assessmentId === "string") await prisma.resourceAssessment.updateMany({
-            where: { id: parsed.assessmentId, status: { in: ["GENERATION_QUEUED", "GENERATING"] } },
-            data: { status: "FAILED", generationError: "Groq remained unavailable after all retry attempts." },
-          });
-        }
-        if (failed && job.type === "PROJECT_AI_REVIEW") {
-          const parsed = parsePayload(job.payload);
-          if (typeof parsed.submissionId === "string") {
-            await prisma.projectSubmission.updateMany({
-              where: { id: parsed.submissionId, aiReviewStatus: { in: ["QUEUED", "PROCESSING"] } },
-              data: {
-                aiReviewStatus: "FAILED",
-                aiReviewError: `AI code review failed after ${job.maxAttempts} attempts: ${error.message.slice(0, 800)}`,
-              },
-            });
-          }
-        }
-        if (failed && job.type === "PROJECT_AUTHENTICITY_CHECK") {
-          const parsed = parsePayload(job.payload);
-          if (typeof parsed.submissionId === "string") {
-            await prisma.projectSubmission.updateMany({
-              where: { id: parsed.submissionId, authenticityStatus: { in: ["QUEUED", "PROCESSING"] } },
-              data: {
-                authenticityStatus: "FAILED",
-                authenticityError: `Authenticity verification failed after ${job.maxAttempts} attempts: ${error.message.slice(0, 800)}`,
-              },
-            });
-          }
+        if (failed) {
+          const failureMessage =
+            job.type === "ASSESSMENT_GENERATION"
+              ? "Groq remained unavailable after all retry attempts."
+              : `Job failed after ${job.maxAttempts} attempts: ${error.message}`;
+          await markRelatedResourcesFailed(job.type, job.payload, failureMessage);
         }
         continue;
       }
+
       const attempts = job.attempts + 1;
       const failed = attempts >= job.maxAttempts;
       const message = error instanceof Error ? error.message : "Unknown outbox error";
@@ -263,29 +298,8 @@ export const processOutboxBatch = async (batchSize = 20) => {
           lastError: message.slice(0, 1000),
         },
       });
-      if (failed && job.type === "PROJECT_AI_REVIEW") {
-        const parsed = parsePayload(job.payload);
-        if (typeof parsed.submissionId === "string") {
-          await prisma.projectSubmission.updateMany({
-            where: { id: parsed.submissionId, aiReviewStatus: { in: ["QUEUED", "PROCESSING"] } },
-            data: {
-              aiReviewStatus: "FAILED",
-              aiReviewError: message.slice(0, 1000),
-            },
-          });
-        }
-      }
-      if (failed && job.type === "PROJECT_AUTHENTICITY_CHECK") {
-        const parsed = parsePayload(job.payload);
-        if (typeof parsed.submissionId === "string") {
-          await prisma.projectSubmission.updateMany({
-            where: { id: parsed.submissionId, authenticityStatus: { in: ["QUEUED", "PROCESSING"] } },
-            data: {
-              authenticityStatus: "FAILED",
-              authenticityError: message.slice(0, 1000),
-            },
-          });
-        }
+      if (failed) {
+        await markRelatedResourcesFailed(job.type, job.payload, message);
       }
     }
   }

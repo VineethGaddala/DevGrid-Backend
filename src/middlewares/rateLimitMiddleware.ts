@@ -114,3 +114,39 @@ export const oauthRateLimiter = createRateLimiter([
     message: 'Too many GitHub OAuth requests. Please try again shortly.',
   },
 ]);
+
+export const projectSubmissionRateLimiter = createRateLimiter([
+  {
+    namespace: 'project:submit:user',
+    limit: 15,
+    windowMs: FIFTEEN_MINUTES_MS,
+    message: 'Too many project submission requests. Please wait before trying again.',
+    keyGenerator: (req) => (req.user?.sub ? `user:${req.user.sub}` : getClientIp(req)),
+  },
+]);
+
+export const adminRetryRateLimiter = createRateLimiter([
+  {
+    namespace: 'admin:retry:submission',
+    limit: 10,
+    windowMs: FIFTEEN_MINUTES_MS,
+    message: 'Too many retry requests for this submission. Please wait before retrying again.',
+    keyGenerator: (req) => {
+      const id = typeof req.params?.submissionId === 'string' ? req.params.submissionId : '';
+      return id ? `${req.user?.sub ?? getClientIp(req)}:${id}` : getClientIp(req);
+    },
+  },
+]);
+
+export const assessmentGenerationRateLimiter = createRateLimiter([
+  {
+    namespace: 'admin:assessment_gen:assessment',
+    limit: 6,
+    windowMs: FIFTEEN_MINUTES_MS,
+    message: 'Too many generation requests for this assessment. Please wait before retrying.',
+    keyGenerator: (req) => {
+      const id = typeof req.params?.assessmentId === 'string' ? req.params.assessmentId : '';
+      return id ? `${req.user?.sub ?? getClientIp(req)}:${id}` : getClientIp(req);
+    },
+  },
+]);

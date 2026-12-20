@@ -47,6 +47,12 @@ export const validateQuestionStructure = (
   if (options.length < 2 || options.some((option) => !isRecord(option) || !nonEmpty(option.id) || !nonEmpty(option.text))) {
     issues.push(`${prefix} requires at least two valid answer options.`);
   }
+  const normalizedOptionTexts = options
+    .filter(isRecord)
+    .map((option) => (typeof option.text === "string" ? option.text.trim().toLowerCase().replace(/\s+/g, " ") : ""));
+  if (new Set(normalizedOptionTexts).size !== normalizedOptionTexts.length) {
+    issues.push(`${prefix} has duplicate answer option text.`);
+  }
   const optionIds = options.filter(isRecord).map((option) => String(option.id ?? ""));
   if (new Set(optionIds).size !== optionIds.length) issues.push(`${prefix} has duplicate option IDs.`);
   if (!optionIds.includes(String(value.correctOptionId ?? ""))) issues.push(`${prefix} has an invalid correct option.`);

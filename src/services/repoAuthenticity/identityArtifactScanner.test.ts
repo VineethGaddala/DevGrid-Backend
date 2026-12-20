@@ -66,4 +66,32 @@ describe("identityArtifactScanner", () => {
       expect.arrayContaining(["backend/package.json", "LICENSE", "README.md"]),
     );
   });
+
+  it("rejects short-prefix and shared single-word false positives in identity matching", () => {
+    const result = scanIdentityArtifacts(
+      [
+        {
+          path: "package.json",
+          content: JSON.stringify({
+            name: "copied-project",
+            author: "Devops Engineer <devops@other.org>",
+          }),
+        },
+        {
+          path: "LICENSE",
+          content: "MIT License\nCopyright (c) 2025 Ravi Kumar",
+        },
+      ],
+      {
+        expectedGitHubLogin: "dev",
+        verifiedEmails: ["dev@gmail.com"],
+        studentFullName: "Dev Kumar",
+      },
+    );
+
+    expect(result.suspiciousMatches.length).toBeGreaterThanOrEqual(2);
+    expect(result.suspiciousMatches.map((m) => m.file)).toEqual(
+      expect.arrayContaining(["package.json", "LICENSE"]),
+    );
+  });
 });

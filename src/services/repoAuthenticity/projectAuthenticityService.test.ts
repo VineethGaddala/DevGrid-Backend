@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GitHubHttpClient } from "../githubRepoService";
+import { GitHubFetchError, type GitHubHttpClient } from "../githubRepoService";
 import type { AuthenticityReport } from "./authenticitySchemas";
-import { processProjectAuthenticityCheck } from "./projectAuthenticityService";
+import {
+  isCommitByExpectedOwner,
+  NonRetryableAuthenticityError,
+  processProjectAuthenticityCheck,
+} from "./projectAuthenticityService";
 
 const SHA = "a".repeat(40);
 
 const createMockDb = (overrides?: Partial<{
   repoOwner: string;
   submittedGitHubLogin: string | null;
+  githubId: string | null;
   githubLogin: string | null;
   githubVerifiedEmails: string[];
   unlockedAt: Date;
@@ -27,13 +32,14 @@ const createMockDb = (overrides?: Partial<{
           branchName: "main",
           commitSha: SHA,
           repoVerificationStatus: "VERIFIED",
-          submittedGitHubLogin: overrides?.submittedGitHubLogin ?? "alice-dev",
+          submittedGitHubLogin:
+            overrides && "submittedGitHubLogin" in overrides ? overrides.submittedGitHubLogin : "alice-dev",
           status: "SUBMITTED",
           submittedAt: overrides?.submittedAt ?? new Date("2026-12-18T10:00:00Z"),
           user: {
             id: "user-1",
-            githubId: "101",
-            githubLogin: overrides?.githubLogin ?? "alice-dev",
+            githubId: overrides && "githubId" in overrides ? overrides.githubId : "101",
+            githubLogin: overrides && "githubLogin" in overrides ? overrides.githubLogin : "alice-dev",
             githubVerifiedEmails: overrides?.githubVerifiedEmails ?? ["alice@college.edu"],
             studentProfile: { firstName: "Alice", lastName: "Smith" },
           },
@@ -257,5 +263,131 @@ describe("projectAuthenticityService", () => {
     const report = getPersisted()?.authenticityReportJson as AuthenticityReport;
     expect(report.signals.commits.totalInspected).toBe(20);
     expect(report.signals.commits.inspectedCommitStatsCount).toBeLessThanOrEqual(5);
+  });
+
+  it("isCommitByExpectedOwner ignores matching committer/email when authorLogin belongs to someone else", () => {
+    const emails = new Set(["alice@college.edu"]);
+
+    expect(
+      isCommitByExpectedOwner(
+        {
+          sha: SHA,
+          authorLogin: "template-author",
+          committerLogin: "alice-dev",
+          authorName: "Alice",
+          authorEmail: "alice@college.edu",
+          authorDate: "2026-12-17T10:00:00Z",
+          committerEmail: "alice@college.edu",
+          committerDate: "2026-12-17T10:00:00Z",
+          message: "Rebased work",
+          parentCount: 1,
+        },
+        "alice-dev",
+        emails,
+      ),
+    ).toBe(false);
+
+    expect(
+      isCommitByExpectedOwner(
+        {
+          sha: SHA,
+          authorLogin: null,
+          committerLogin: "web-flow",
+          authorName: "Alice",
+          authorEmail: "alice@college.edu",
+          authorDate: "2026-12-17T10:00:00Z",
+          committerEmail: "noreply@github.com",
+          committerDate: "2026-12-17T10:00:00Z",
+          message: "Unlinked author email matching verified user",
+          parentCount: 1,
+        },
+        "alice-dev",
+        emails,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps ownerMatchesVerifiedUser false when unverified, flags ownerId mismatch, and throws NonRetryableAuthenticityError on permanent failure", async () => {
+    const baseCommits = Array.from({ length: 4 }, (_, i) => ({
+      sha: `${i.toString(16).padStart(2, "0")}${"b".repeat(38)}`,
+      author: { login: "alice-dev" },
+      committer: { login: "alice-dev" },
+      commit: {
+        message: `Commit ${i}`,
+        author: { name: "Alice", email: "alice@college.edu", date: `2026-12-1${i + 2}T10:00:00Z` },
+      },
+      parents: i === 3 ? [] : [{}],
+    }));
+
+    const unverifiedCase = createMockDb({
+      githubId: null,
+      githubLogin: null,
+      submittedGitHubLogin: null,
+    });
+    const unverifiedHttp: GitHubHttpClient = {
+      get: async <T = unknown>(url: string): Promise<{ data: T }> => {
+        if (url.includes("/commits?")) return { data: baseCommits as T };
+        if (url.includes("/commits/")) {
+          return { data: { sha: SHA, stats: { additions: 10, deletions: 2, total: 12 }, files: [1] } as T };
+        }
+        if (url.includes("/git/trees/")) return { data: { truncated: false, tree: [] } as T };
+        return {
+          data: {
+            private: false,
+            default_branch: "main",
+            fork: false,
+            created_at: "2026-12-12T08:00:00Z",
+            owner: { login: "alice-dev", id: 101 },
+          } as T,
+        };
+      },
+    };
+    await processProjectAuthenticityCheck(
+      { submissionId: "sub-1" },
+      { db: unverifiedCase.db, httpClient: unverifiedHttp },
+    );
+    const unverifiedReport = unverifiedCase.getPersisted()?.authenticityReportJson as AuthenticityReport;
+    expect(unverifiedReport.signals.ownership.ownerMatchesVerifiedUser).toBe(false);
+    expect(unverifiedReport.flags.map((flag) => flag.code)).toContain("UNVERIFIED_GITHUB_ACCOUNT");
+
+    const ownerMismatchCase = createMockDb({ githubId: "101", githubLogin: "alice-dev" });
+    const ownerMismatchHttp: GitHubHttpClient = {
+      get: async <T = unknown>(url: string): Promise<{ data: T }> => {
+        if (url.includes("/commits?")) return { data: baseCommits as T };
+        if (url.includes("/commits/")) {
+          return { data: { sha: SHA, stats: { additions: 10, deletions: 2, total: 12 }, files: [1] } as T };
+        }
+        if (url.includes("/git/trees/")) return { data: { truncated: false, tree: [] } as T };
+        return {
+          data: {
+            private: false,
+            default_branch: "main",
+            fork: false,
+            created_at: "2026-12-12T08:00:00Z",
+            owner: { login: "alice-dev", id: 999 },
+          } as T,
+        };
+      },
+    };
+    await processProjectAuthenticityCheck(
+      { submissionId: "sub-1" },
+      { db: ownerMismatchCase.db, httpClient: ownerMismatchHttp },
+    );
+    const mismatchReport = ownerMismatchCase.getPersisted()?.authenticityReportJson as AuthenticityReport;
+    expect(mismatchReport.signals.ownership.ownerMatchesVerifiedUser).toBe(false);
+    expect(mismatchReport.flags.map((flag) => flag.code)).toContain("OWNER_MISMATCH");
+
+    const failedCase = createMockDb();
+    const nonRetryableHttp: GitHubHttpClient = {
+      get: async () => {
+        throw new GitHubFetchError("Repository not found on GitHub.", false, 404);
+      },
+    };
+    await expect(
+      processProjectAuthenticityCheck(
+        { submissionId: "sub-1" },
+        { db: failedCase.db, httpClient: nonRetryableHttp },
+      ),
+    ).rejects.toBeInstanceOf(NonRetryableAuthenticityError);
   });
 });

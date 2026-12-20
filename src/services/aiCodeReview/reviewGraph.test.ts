@@ -292,4 +292,76 @@ describe("runProjectAiReviewGraph", () => {
       gitHubActionsCi: false,
     });
   });
+
+  it("downgrades LOOKS_CLEAR when a required rubric criterion is PARTIALLY_MET or UNABLE_TO_VERIFY", async () => {
+    const httpClient: GitHubHttpClient = {
+      get: async <T = unknown>(url: string) => {
+        if (url.includes("/git/trees/")) {
+          return {
+            data: {
+              truncated: false,
+              tree: [
+                { path: "README.md", type: "blob", size: 200 },
+                { path: "src/app.test.ts", type: "blob", size: 300 },
+                { path: ".github/workflows/ci.yml", type: "blob", size: 250 },
+              ],
+            } as T,
+          };
+        }
+        if (url.includes("/actions/runs")) {
+          return {
+            data: {
+              total_count: 1,
+              workflow_runs: [
+                {
+                  id: 10,
+                  name: "CI",
+                  status: "completed",
+                  conclusion: "success",
+                  head_sha: SHA,
+                  html_url: "https://github.com/student-dev/task-manager/actions/runs/10",
+                  created_at: "2026-12-10T10:00:00Z",
+                },
+              ],
+            } as T,
+          };
+        }
+        return { data: "import { describe, it, expect } from 'vitest'; describe('ok', () => it('passes', () => expect(1).toBe(1)));" as T };
+      },
+    };
+
+    const evaluateSubmission = vi.fn().mockResolvedValue({
+      verdict: "LOOKS_CLEAR",
+      summary: "All seems fine.",
+      rubricEvaluations: [
+        {
+          criterionKey: "input-validation",
+          criterionTitle: "Input Validation",
+          status: "UNABLE_TO_VERIFY",
+          rationale: "Need deeper inspection of request validation.",
+          evidencePaths: [],
+        },
+        {
+          criterionKey: "testing",
+          criterionTitle: "Testing",
+          status: "MET",
+          rationale: "Tests present.",
+          evidencePaths: ["src/app.test.ts"],
+        },
+      ],
+      strengths: ["CI configured"],
+      improvementSuggestions: [],
+      securityAndQualityFlags: [],
+      previousFeedbackStatus: "ADDRESSED",
+      previousFeedbackSummary: "Checked.",
+    });
+
+    const report = await runProjectAiReviewGraph(baseInput, {
+      httpClient,
+      llmClient: { summarizeBatch: vi.fn(), evaluateSubmission },
+      config: baseConfig,
+    });
+
+    expect(report.verdict).toBe("NEEDS_ATTENTION");
+  });
 });

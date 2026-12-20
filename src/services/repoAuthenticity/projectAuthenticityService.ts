@@ -6,6 +6,7 @@ import {
   fetchGitHubCompare,
   fetchGitHubRawFile,
   fetchGitHubRepoCommits,
+  fetchGitHubRepoContributors,
   fetchGitHubRepoDetail,
   fetchGitHubRepoTree,
   GitHubFetchError,
@@ -24,9 +25,17 @@ import { scanIdentityArtifacts } from "./identityArtifactScanner";
 
 const inputJson = (value: unknown) => value as Prisma.InputJsonValue;
 
-const MAX_INSPECTED_COMMITS = 30;
+const MAX_INSPECTED_COMMITS = 100;
 const MAX_COMMIT_STATS_WHEN_LARGE = 5;
 const BURST_WINDOW_MS = 10 * 60 * 1000;
+const PROCESSING_STALE_MS = 15 * 60 * 1000;
+
+export class NonRetryableAuthenticityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryableAuthenticityError";
+  }
+}
 
 export const enqueueProjectAuthenticityCheck = async (
   db: DatabaseClient,
@@ -70,21 +79,17 @@ const selectArtifactPaths = (treePaths: string[]): string[] => {
     .map((item) => item.path);
 };
 
-const isCommitByExpectedOwner = (
+export const isCommitByExpectedOwner = (
   commit: GitHubCommitSummary,
   expectedLoginLower: string,
   verifiedEmailsLower: Set<string>,
 ): boolean => {
-  if (commit.authorLogin && commit.authorLogin.toLowerCase() === expectedLoginLower) {
-    return true;
+  // Author login is authoritative when GitHub resolves the commit author account;
+  // do not let committerLogin/committerEmail (e.g. from rebase/merge UI) mask another author.
+  if (commit.authorLogin) {
+    return commit.authorLogin.toLowerCase() === expectedLoginLower;
   }
   if (commit.authorEmail && verifiedEmailsLower.has(commit.authorEmail.trim().toLowerCase())) {
-    return true;
-  }
-  if (commit.committerLogin && commit.committerLogin.toLowerCase() === expectedLoginLower) {
-    return true;
-  }
-  if (commit.committerEmail && verifiedEmailsLower.has(commit.committerEmail.trim().toLowerCase())) {
     return true;
   }
   return false;
@@ -116,18 +121,19 @@ const selectCommitShasForStats = (commits: GitHubCommitSummary[]): string[] => {
     }
   };
 
-  // Oldest commit in the inspected window (most likely initial upload/dump) and latest commit
+  // Root / initial commits (parentCount === 0), oldest in window, and latest commit
+  for (const commit of commits) {
+    if (commit.parentCount === 0) add(commit.sha);
+  }
   add(commits[commits.length - 1]?.sha);
   add(commits[0]?.sha);
 
-  // Commits whose messages look like initial imports/uploads
   for (const commit of commits) {
     if (/initial|first commit|upload|add files|init\b|boilerplate|import/i.test(commit.message)) {
       add(commit.sha);
     }
   }
 
-  // Fill remaining slots evenly from the window
   const step = Math.max(1, Math.floor(commits.length / MAX_COMMIT_STATS_WHEN_LARGE));
   for (let i = 0; i < commits.length && chosen.size < MAX_COMMIT_STATS_WHEN_LARGE; i += step) {
     add(commits[i]?.sha);
@@ -219,10 +225,14 @@ export const processProjectAuthenticityCheck = async (
     return;
   }
 
+  const staleThreshold = new Date(Date.now() - PROCESSING_STALE_MS);
   const claimed = await db.projectSubmission.updateMany({
     where: {
       id: submission.id,
-      authenticityStatus: { in: ["QUEUED", "FAILED", "PROCESSING", "NOT_CHECKED"] },
+      OR: [
+        { authenticityStatus: { in: ["QUEUED", "FAILED", "NOT_CHECKED"] } },
+        { authenticityStatus: "PROCESSING", updatedAt: { lt: staleThreshold } },
+      ],
     },
     data: {
       authenticityStatus: "PROCESSING",
@@ -241,10 +251,8 @@ export const processProjectAuthenticityCheck = async (
     );
 
     const branchName = submission.branchName || repoDetail.defaultBranch || "main";
-    const expectedLogin =
-      submission.submittedGitHubLogin
-      || submission.user.githubLogin
-      || submission.repoOwner;
+    const verifiedLogin = submission.submittedGitHubLogin ?? submission.user.githubLogin ?? null;
+    const expectedLogin = verifiedLogin || submission.repoOwner;
     const expectedLoginLower = expectedLogin.toLowerCase();
     const verifiedEmailsLower = new Set(
       (submission.user.githubVerifiedEmails ?? []).map((email) => email.trim().toLowerCase()),
@@ -274,7 +282,7 @@ export const processProjectAuthenticityCheck = async (
     }
     const untouchedFork = repoDetail.isFork && aheadBy !== null && aheadBy === 0;
 
-    // 2. Bounded commit history & selective commit stats
+    // 2. Bounded commit history (up to 100 commits) & selective commit stats
     const commits = await fetchGitHubRepoCommits(
       submission.repoOwner,
       submission.repoName,
@@ -283,7 +291,10 @@ export const processProjectAuthenticityCheck = async (
       deps.httpClient,
     );
     const totalInspected = commits.length;
-    const cappedAt30 = totalInspected >= MAX_INSPECTED_COMMITS;
+    const cappedAt30 = totalInspected >= 30;
+    if (totalInspected >= MAX_INSPECTED_COMMITS) {
+      warnings.push(`Inspected the most recent ${MAX_INSPECTED_COMMITS} commits on the branch.`);
+    }
 
     const { ownerCommitCount, externalAuthors } = buildExternalAuthors(
       commits,
@@ -291,6 +302,25 @@ export const processProjectAuthenticityCheck = async (
       verifiedEmailsLower,
     );
     const ownerCommitRatio = totalInspected > 0 ? Number((ownerCommitCount / totalInspected).toFixed(3)) : 0;
+
+    // Check repository-wide contributors when commit window hits 30+ commits
+    let externalContributorRatio: number | null = null;
+    if (totalInspected >= 30) {
+      const contributors = await fetchGitHubRepoContributors(
+        submission.repoOwner,
+        submission.repoName,
+        deps.httpClient,
+      );
+      if (contributors && contributors.length > 0) {
+        const totalContribs = contributors.reduce((sum, c) => sum + c.contributions, 0);
+        const ownerContribs = contributors
+          .filter((c) => c.login.toLowerCase() === expectedLoginLower)
+          .reduce((sum, c) => sum + c.contributions, 0);
+        if (totalContribs > 0) {
+          externalContributorRatio = Number(((totalContribs - ownerContribs) / totalContribs).toFixed(3));
+        }
+      }
+    }
 
     const commitTimestamps = commits
       .map((c) => (c.authorDate ? Date.parse(c.authorDate) : Number.NaN))
@@ -404,14 +434,33 @@ export const processProjectAuthenticityCheck = async (
     const flags: AuthenticityFlag[] = [];
     let riskScore = 0;
 
-    const ownerMatchesVerifiedUser = submission.repoOwner.toLowerCase() === expectedLoginLower;
-    if (!ownerMatchesVerifiedUser) {
+    const ownerIdMismatch = Boolean(
+      submission.user.githubId
+      && repoDetail.ownerId
+      && repoDetail.ownerId !== submission.user.githubId,
+    );
+    const ownerMatchesVerifiedUser = Boolean(
+      verifiedLogin
+      && submission.repoOwner.toLowerCase() === verifiedLogin.toLowerCase()
+      && !ownerIdMismatch,
+    );
+
+    if (verifiedLogin && !ownerMatchesVerifiedUser) {
       riskScore += 40;
       flags.push({
         code: "OWNER_MISMATCH",
         severity: "HIGH",
         title: "Repository owner mismatch",
-        detail: `Repository owner @${submission.repoOwner} does not match @${expectedLogin}.`,
+        detail: ownerIdMismatch
+          ? `Repository owner ID (${repoDetail.ownerId}) does not match verified GitHub user @${verifiedLogin}.`
+          : `Repository owner @${submission.repoOwner} does not match @${verifiedLogin}.`,
+      });
+    } else if (!verifiedLogin) {
+      flags.push({
+        code: "UNVERIFIED_GITHUB_ACCOUNT",
+        severity: "INFO",
+        title: "GitHub OAuth account not linked",
+        detail: "Student submitted without a linked GitHub OAuth account; ownership could not be cryptographically verified.",
       });
     }
 
@@ -448,6 +497,14 @@ export const processProjectAuthenticityCheck = async (
         severity: "WARN",
         title: "External commit authors detected",
         detail: `${ownerCommitCount}/${totalInspected} inspected commits (${Math.round(ownerCommitRatio * 100)}%) match @${expectedLogin}.`,
+      });
+    } else if (externalContributorRatio !== null && externalContributorRatio > 0.35) {
+      riskScore += 25;
+      flags.push({
+        code: "EXTERNAL_REPO_CONTRIBUTORS",
+        severity: "WARN",
+        title: "Significant external contributor history",
+        detail: `${Math.round(externalContributorRatio * 100)}% of total repository contributions belong to other GitHub accounts beyond recent commits.`,
       });
     }
 
@@ -504,7 +561,7 @@ export const processProjectAuthenticityCheck = async (
       flags,
       signals: {
         ownership: {
-          verifiedGitHubLogin: submission.submittedGitHubLogin ?? submission.user.githubLogin ?? null,
+          verifiedGitHubLogin: verifiedLogin,
           repoOwner: submission.repoOwner,
           ownerMatchesVerifiedUser,
         },
@@ -580,5 +637,6 @@ export const processProjectAuthenticityCheck = async (
         authenticityError: message.slice(0, 2000),
       },
     });
+    throw new NonRetryableAuthenticityError(message);
   }
 };
