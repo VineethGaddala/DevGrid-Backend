@@ -8,7 +8,7 @@ DevGrid helps students move beyond passive tutorial watching by pairing role-spe
 > - **Companion Frontend Repository:** [devgrid-frontend](https://github.com/VineethGaddala/DevGrid-Frontend.git)  
 > - **Live Application:** [DevGrid Live Demo](https://devgrid-backend.onrender.com)
 
----
+--- //cd
 
 ## Tech Stack
 
@@ -164,8 +164,8 @@ JSON request bodies are capped at `2 MB` (`413 PAYLOAD_TOO_LARGE` when exceeded)
 1. **Clone the repository and install dependencies:**
 
    ```bash
-   git clone https://github.com/<your-username>/<your-backend-repo>.git
-   cd <your-backend-repo>
+   git clone https://github.com/VineethGaddala/DevGrid-backend.git
+   cd DevGrid-backend
    npm install
    ```
 
